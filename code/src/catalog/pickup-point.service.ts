@@ -24,7 +24,9 @@ export class PickupPointService {
   ) {}
 
   async get(uuid: string, shopUuid: string): Promise<PickupPointModel> {
-    const entity = await this.source.getRepository(PickupPointModel).findOneBy({ uuid, shopUuid });
+    const entity = await this.source
+      .getRepository(PickupPointModel)
+      .findOne({ where: { uuid, shopUuid }, relations: { address: true } });
     if (!entity) throw new NotFoundException('PickupPoint not found');
     return entity;
   }

@@ -8,7 +8,7 @@ import {
 } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { CursorPagination } from '@sellgar/pagination';
-import { DataSource, EntityManager } from 'typeorm';
+import { DataSource, EntityManager, In } from 'typeorm';
 
 import { CommandRepository } from '../common/command.repository';
 import { checkedVersion } from '../common/version';
@@ -17,7 +17,9 @@ import { CarrierModel } from './carrier.model';
 import { CatalogEventsRepository } from './catalog-events.repository';
 import { SetShopCarrierDto } from './dto/set-shop-carrier.dto';
 import { SetShopDeliveryOptionDto } from './dto/set-shop-delivery-option.dto';
+import { ShopCarrierIdentityDto } from './dto/shop-carrier-identity.dto';
 import { ShopQueryDto } from './dto/shop-query.dto';
+import { ShopCarrierSetting } from './read-model/shop-carrier-setting';
 import { ShopCarrierModel } from './shop-carrier.model';
 import { ShopDeliveryOptionModel } from './shop-delivery-option.model';
 
@@ -49,6 +51,42 @@ export class ShopSettingsService {
       filters: { shopUuid: input.shopUuid },
       order: [{ expression: 'assignment.uuid', direction: 'ASC', type: 'uuid' }],
     });
+  }
+
+  async carrierSettings(input: ShopQueryDto) {
+    await this.assertShop(input.shopUuid);
+    const page = await this.pagination.read(
+      this.source.getRepository(CarrierModel).createQueryBuilder('carrier'),
+      input,
+      {
+        scope: 'fulfillment.shop.carrierSettings',
+        filters: { shopUuid: input.shopUuid },
+        order: [{ expression: 'carrier.uuid', direction: 'ASC', type: 'uuid' }],
+      },
+    );
+    const settings = page.items.length
+      ? await this.source.getRepository(ShopCarrierModel).findBy({
+          shopUuid: input.shopUuid,
+          carrierUuid: In(page.items.map((carrier) => carrier.uuid)),
+        })
+      : [];
+    const byCarrier = new Map(settings.map((setting) => [setting.carrierUuid, setting]));
+    const items: ShopCarrierSetting[] = page.items.map((carrier) => ({
+      carrier,
+      setting: byCarrier.get(carrier.uuid) ?? null,
+    }));
+    return { items, meta: page.meta };
+  }
+
+  async carrierSetting(input: ShopCarrierIdentityDto): Promise<ShopCarrierSetting> {
+    await this.assertShop(input.shopUuid);
+    const carrier = await this.source.getRepository(CarrierModel).findOneBy({ uuid: input.carrierUuid });
+    if (!carrier) throw new NotFoundException('Carrier not found');
+    const setting = await this.source.getRepository(ShopCarrierModel).findOneBy({
+      shopUuid: input.shopUuid,
+      carrierUuid: input.carrierUuid,
+    });
+    return { carrier, setting };
   }
 
   setOption(input: SetShopDeliveryOptionDto): Promise<ShopDeliveryOptionModel> {
@@ -127,6 +165,11 @@ export class ShopSettingsService {
 
       return assignment;
     });
+  }
+
+  private async assertShop(uuid: string): Promise<void> {
+    if (!(await this.source.getRepository(ShopProjectionModel).existsBy({ uuid })))
+      throw new ServiceUnavailableException('Shop projection is not ready');
   }
 
   private async lockShop(manager: EntityManager, uuid: string): Promise<void> {

@@ -663,4 +663,84 @@ describe('Fulfillment foundation in isolated PostgreSQL', () => {
       carrierPoints.create({ ...input, commandId: randomUUID(), carrierUuid: first.uuid }),
     ).rejects.toBeInstanceOf(ConflictException);
   });
+  it('reads every carrier with a nullable setting scoped to the shop, including disabled carriers', async () => {
+    const first = shop(),
+      second = shop();
+    await projections.synchronize(first);
+    await projections.synchronize(second);
+    const carrier = await carriers.create({
+      commandId: randomUUID(),
+      actorUuid,
+      code: `c_${randomUUID().replace(/-/g, '')}`,
+      name: 'Disabled carrier',
+      enabled: false,
+    });
+    const setting = await settings.setCarrier({
+      commandId: randomUUID(),
+      actorUuid,
+      shopUuid: first.uuid,
+      carrierUuid: carrier.uuid,
+      expectedVersion: '0',
+      enabled: true,
+    });
+    expect(await settings.carrierSetting({ shopUuid: first.uuid, carrierUuid: carrier.uuid })).toMatchObject({
+      carrier: { uuid: carrier.uuid, enabled: false },
+      setting: { uuid: setting.uuid, version: '1' },
+    });
+    expect(await settings.carrierSetting({ shopUuid: second.uuid, carrierUuid: carrier.uuid })).toMatchObject(
+      { carrier: { uuid: carrier.uuid }, setting: null },
+    );
+    const seen = new Set<string>();
+    let nextToken: string | undefined;
+    let found = false;
+    do {
+      const page = await settings.carrierSettings({ shopUuid: first.uuid, limit: 2, nextToken });
+      for (const item of page.items) {
+        expect(seen.has(item.carrier.uuid)).toBe(false);
+        seen.add(item.carrier.uuid);
+        if (item.carrier.uuid === carrier.uuid) {
+          found = true;
+          expect(item.setting?.uuid).toBe(setting.uuid);
+        }
+      }
+      if (page.meta.nextToken) {
+        await expect(
+          settings.carrierSettings({ shopUuid: second.uuid, limit: 2, nextToken: page.meta.nextToken }),
+        ).rejects.toBeInstanceOf(BadRequestException);
+      }
+      nextToken = page.meta.nextToken ?? undefined;
+    } while (nextToken);
+    expect(found).toBe(true);
+  });
+
+  it('requires the shop projection for carrier-setting reads and rejects an unknown carrier', async () => {
+    const snapshot = shop();
+    await expect(settings.carrierSettings({ shopUuid: snapshot.uuid, limit: 10 })).rejects.toMatchObject({
+      status: 503,
+    });
+    await projections.synchronize(snapshot);
+    await expect(
+      settings.carrierSetting({ shopUuid: snapshot.uuid, carrierUuid: randomUUID() }),
+    ).rejects.toMatchObject({ status: 404 });
+  });
+
+  it('retains the linked address in pickup-point list and detail after its removal in Shop', async () => {
+    const snapshot = shop();
+    await projections.synchronize(snapshot);
+    const point = await pickupPoints.create({
+      commandId: randomUUID(),
+      actorUuid,
+      shopUuid: snapshot.uuid,
+      addressUuid: snapshot.addresses[0].uuid,
+      name: 'Point',
+      enabled: true,
+      instructions: null,
+    });
+    await projections.synchronize({ ...snapshot, version: 2, addresses: [] });
+    const details = await pickupPoints.get(point.uuid, snapshot.uuid);
+    expect(details.address).toMatchObject({ uuid: point.addressUuid, present: false, sourceVersion: '1' });
+    const page = await pickupPoints.list({ shopUuid: snapshot.uuid, limit: 10 });
+    expect(page.items[0].address).toMatchObject({ uuid: point.addressUuid, present: false });
+    await expect(pickupPoints.get(point.uuid, randomUUID())).rejects.toMatchObject({ status: 404 });
+  });
 });
