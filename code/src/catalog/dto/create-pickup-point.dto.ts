@@ -1,5 +1,5 @@
 import { Transform } from 'class-transformer';
-import { IsBoolean, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
+import { IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
 
 import { CommandDto } from './command.dto';
 
@@ -15,9 +15,6 @@ export class CreatePickupPointDto extends CommandDto {
   @MinLength(1)
   @MaxLength(4096)
   address: string;
-
-  @IsBoolean()
-  enabled: boolean;
 
   @IsOptional()
   @IsString()

@@ -53,7 +53,7 @@ describe('Independent receiving catalogs migration', () => {
       );
       await db.destroy();
       db = await new DataSource(options).initialize();
-      expect(await db.runMigrations()).toHaveLength(2);
+      expect(await db.runMigrations()).toHaveLength(3);
       const points = await db.query('SELECT uuid,address,version FROM pickup_point ORDER BY name');
       expect(points).toEqual([
         { uuid: ownPoint, address: 'Shop point address', version: '7' },

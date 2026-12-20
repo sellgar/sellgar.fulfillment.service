@@ -200,7 +200,6 @@ describe('Fulfillment foundation in isolated PostgreSQL', () => {
       address: 'Адрес',
       instructions: null,
       name: 'Перевозчик',
-      enabled: true,
     };
     const results = await Promise.all([pickupPoints.create(input), pickupPoints.create(input)]);
 
@@ -228,7 +227,6 @@ describe('Fulfillment foundation in isolated PostgreSQL', () => {
       address: 'Адрес',
       instructions: null,
       name: 'Почта',
-      enabled: true,
     });
     await db.query('UPDATE pickup_point SET version=$1 WHERE uuid=$2', ['9007199254740993', point.uuid]);
     const input = {
@@ -239,7 +237,6 @@ describe('Fulfillment foundation in isolated PostgreSQL', () => {
       name: 'Новое имя',
       address: 'Новый адрес',
       instructions: null,
-      enabled: false,
     };
     expect((await pickupPoints.update(input)).version).toBe('9007199254740994');
     expect((await pickupPoints.update(input)).version).toBe('9007199254740994');
@@ -258,13 +255,11 @@ describe('Fulfillment foundation in isolated PostgreSQL', () => {
       address: 'Адрес',
       instructions: null,
       name: 'Перевозчик',
-      enabled: true,
     });
     const request = {
       uuid: point.uuid,
       actorUuid,
       expectedVersion: '1',
-      enabled: false,
       address: 'Адрес',
       instructions: null,
     };
@@ -315,7 +310,6 @@ describe('Fulfillment foundation in isolated PostgreSQL', () => {
         actorUuid,
         address: name,
         name,
-        enabled: true,
         instructions: null,
       });
     }
@@ -401,7 +395,6 @@ describe('Fulfillment foundation in isolated PostgreSQL', () => {
       actorUuid,
       name: 'Общий ПВЗ',
       address: 'Собственный адрес',
-      enabled: true,
       instructions: null,
     });
     for (const snapshot of [first, second]) {
@@ -445,7 +438,7 @@ describe('Fulfillment foundation in isolated PostgreSQL', () => {
     );
   });
 
-  it('keeps global disabled state separate from shop configuration and checks cursor scope', async () => {
+  it('keeps shop connections separate and checks cursor scope', async () => {
     const first = shop(),
       second = shop();
     await projections.synchronize(first);
@@ -458,7 +451,6 @@ describe('Fulfillment foundation in isolated PostgreSQL', () => {
           actorUuid,
           name,
           address: name,
-          enabled: false,
           instructions: null,
         }),
       );
@@ -489,7 +481,6 @@ describe('Fulfillment foundation in isolated PostgreSQL', () => {
       actorUuid,
       name: 'Пункт',
       address: 'Адрес',
-      enabled: true,
       instructions: null,
     });
     const input = {
@@ -536,7 +527,7 @@ describe('Fulfillment foundation in isolated PostgreSQL', () => {
     const codes = Object.values(DeliveryMethodCode);
     const pointUuids = Array.from({ length: 50 }, () => randomUUID());
     for (let index = 0; index < 50; index++) {
-      await db.query('INSERT INTO pickup_point(uuid,name,address,enabled,version) VALUES ($1,$2,$3,true,1)', [
+      await db.query('INSERT INTO pickup_point(uuid,name,address,version) VALUES ($1,$2,$3,1)', [
         pointUuids[index],
         `ПВЗ ${index}`,
         `Адрес ${index}`,
@@ -577,7 +568,6 @@ describe('Fulfillment foundation in isolated PostgreSQL', () => {
       actorUuid,
       name: 'ПВЗ',
       address: 'Адрес',
-      enabled: true,
       instructions: null,
     });
     const pointLink = await settings.setPickupPoint({
@@ -646,7 +636,6 @@ describe('Fulfillment foundation in isolated PostgreSQL', () => {
       actorUuid,
       name: 'Общий ПВЗ',
       address: 'Адрес',
-      enabled: false,
       instructions: null,
     });
     await settings.setPickupPoint({
@@ -676,6 +665,8 @@ describe('Fulfillment foundation in isolated PostgreSQL', () => {
       },
       { shopUuid: missing, ready: false, methodCount: 0, methodNames: [], pointCount: 0, pointNames: [] },
     ]);
-    expect((await receiving.pickupPoints({ shopUuid: snapshot.uuid, limit: 50 })).items).toHaveLength(0);
+    expect(
+      (await receiving.pickupPoints({ shopUuid: snapshot.uuid, limit: 50 })).items.map((entry) => entry.uuid),
+    ).toEqual([point.uuid]);
   });
 });

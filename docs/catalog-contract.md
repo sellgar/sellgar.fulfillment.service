@@ -12,13 +12,13 @@ Fulfillment владеет системным справочником delivery_
 
 ## Команды и чтения
 
-- pickupPoint.list/get/create/update: общий справочник name/address/instructions/enabled, без shop/carrier/address UUID.
+- pickupPoint.list/get/create/update: общий справочник name/address/instructions, без shop/carrier/address UUID.
 - shop.methodSettings/methodSetting: системные способы с nullable настройкой магазина.
-- shop.pickupPointSettings/pickupPointSetting: общие ПВЗ с nullable настройкой магазина, включая глобально отключённые.
+- shop.pickupPointSettings/pickupPointSetting: общие ПВЗ с nullable настройкой магазина.
 - shop.saveSettings: один commandId, methods [{methodCode,expectedVersion,enabled}] (до двух уникальных кодов), pickupPoints [{pickupPointUuid,expectedVersion,enabled}] (до 1000). Массивы — изменения, отсутствующие связи не меняются. Одна транзакция, shop lock, проверка версий, outbox, receipt. Любая ошибка откатывает весь пакет.
 - shop.setOption/setPickupPoint: те же инварианты для точечной команды; форма Admin использует только пакетное сохранение.
 - receivingOptions.get: включённые магазином системные способы. У курьера нет зависимости от наличия ПВЗ.
-- pickupPoint.available: включённые связи с активным ПВЗ, только если у магазина включён pickup.
+- pickupPoint.available: подключённые ПВЗ, только если у магазина включён pickup.
 - shop.summaries: пакетная сводка подключений; не определяет доступность checkout.
 
 Внутренние команды имеют префикс `fulfillment.`. Прежних deliveryMethod.list/get/create/update handlers нет. Метод нельзя создать или изменить ни через Admin HTTP, ни через RMQ.
@@ -50,3 +50,5 @@ SystemReceivingMethods1797780000000 сохраняет самовывоз и е�
 Исторические миграции не переписываются. Автоматического down нет: удалённые произвольные записи нельзя достоверно восстановить. История receipts/outbox сохраняется. Нужна согласованная доставка Fulfillment и consumers; до этого обновлённая витрина несовместима со старым shipping в ответе.
 
 Проверки: unit/build, изолированные PostgreSQL integration (чистая и заполненная старая схема), Admin/Client HTTP boundary, frontend controller/domain tests, workspace smoke-shop-address-identity.cjs (реальные HTTP/RMQ/SQL, отдельные схемы/очереди и cleanup).
+
+- Доступность ПВЗ определяется только подключением к магазину при включённом самовывозе. Глобального enabled у записи справочника нет: он удалён из модели, команд и интерфейса. Закрытие ПВЗ требует отдельного процесса и этим флагом не моделируется.

@@ -58,7 +58,7 @@ describe('System receiving methods migration', () => {
         );
       await db.destroy();
       db = await new DataSource(options).initialize();
-      expect(await db.runMigrations()).toHaveLength(1);
+      expect(await db.runMigrations()).toHaveLength(2);
       expect(await db.query('SELECT code,name FROM delivery_method ORDER BY code')).toEqual([
         { code: 'courier', name: 'Курьерская доставка' },
         { code: 'pickup', name: 'Самовывоз' },

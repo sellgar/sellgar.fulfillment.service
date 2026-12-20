@@ -14,9 +14,6 @@ export class PickupPointModel {
   @Column({ type: 'text', nullable: true })
   instructions: string | null;
 
-  @Column({ type: 'boolean' })
-  enabled: boolean;
-
   @Column({ type: 'bigint' })
   version: string;
 

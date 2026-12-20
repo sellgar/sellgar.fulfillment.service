@@ -44,7 +44,6 @@ export class PickupPointService {
         address: input.address,
         name: input.name,
         instructions: input.instructions ?? null,
-        enabled: input.enabled,
         version: '1',
       });
 
@@ -75,7 +74,6 @@ export class PickupPointService {
       point.address = input.address;
       point.name = input.name;
       point.instructions = input.instructions ?? null;
-      point.enabled = input.enabled;
       point.version = String(BigInt(point.version) + 1n);
 
       await manager.save(point);

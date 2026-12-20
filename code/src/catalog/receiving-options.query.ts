@@ -48,7 +48,7 @@ export class ReceivingOptionsQuery {
       .getRepository(ShopPickupPointModel)
       .createQueryBuilder('setting')
       .innerJoinAndSelect('setting.point', 'point')
-      .where('setting.shopUuid=:shopUuid AND setting.enabled=true AND point.enabled=true', {
+      .where('setting.shopUuid=:shopUuid AND setting.enabled=true', {
         shopUuid: input.shopUuid,
       })
       .andWhere(
@@ -58,7 +58,7 @@ export class ReceivingOptionsQuery {
         { pickup: DeliveryMethodCode.Pickup },
       );
     const page = await this.pagination.read(query, input, {
-      scope: 'fulfillment.pickupPoint.available.v3',
+      scope: 'fulfillment.pickupPoint.available.v4',
       filters: { shopUuid: input.shopUuid },
       order: [{ expression: 'setting.uuid', direction: 'ASC', type: 'uuid' }],
     });
