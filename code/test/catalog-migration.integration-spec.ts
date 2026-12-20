@@ -53,7 +53,7 @@ describe('Independent receiving catalogs migration', () => {
       );
       await db.destroy();
       db = await new DataSource(options).initialize();
-      expect(await db.runMigrations()).toHaveLength(1);
+      expect(await db.runMigrations()).toHaveLength(2);
       const points = await db.query('SELECT uuid,address,version FROM pickup_point ORDER BY name');
       expect(points).toEqual([
         { uuid: ownPoint, address: 'Shop point address', version: '7' },
@@ -67,7 +67,7 @@ describe('Independent receiving catalogs migration', () => {
           "SELECT tablename FROM pg_tables WHERE schemaname=current_schema() AND tablename IN ('carrier','shop_carrier','carrier_pickup_point','shop_address_projection')",
         ),
       ).toEqual([]);
-      await expect(db.undoLastMigration()).rejects.toThrow('cannot be converted back');
+      await expect(db.undoLastMigration()).rejects.toThrow('cannot be restored automatically');
     } finally {
       if (db?.isInitialized) await db.destroy();
       await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);

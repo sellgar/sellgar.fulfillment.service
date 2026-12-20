@@ -5,6 +5,7 @@ import { DataSource } from 'typeorm';
 
 import { ShopProjectionModel } from '../integration/shop/shop-projection.model';
 import { ShopQueryDto } from './dto/shop-query.dto';
+import { DeliveryMethodCode } from './delivery-method-code.enum';
 import { ShopDeliveryOptionModel } from './shop-delivery-option.model';
 import { ShopPickupPointModel } from './shop-pickup-point.model';
 
@@ -21,7 +22,7 @@ export class ReceivingOptionsQuery {
       .getRepository(ShopDeliveryOptionModel)
       .createQueryBuilder('setting')
       .innerJoinAndSelect('setting.method', 'method')
-      .where('setting.shopUuid=:shopUuid AND setting.enabled=true AND method.enabled=true', {
+      .where('setting.shopUuid=:shopUuid AND setting.enabled=true', {
         shopUuid: input.shopUuid,
       });
     const page = await this.pagination.read(query, input, {
@@ -36,7 +37,6 @@ export class ReceivingOptionsQuery {
         version: setting.version,
         methodCode: setting.methodCode,
         name: setting.method.name,
-        methodVersion: setting.method.version,
         costType: 'free' as const,
       })),
     };
@@ -50,9 +50,15 @@ export class ReceivingOptionsQuery {
       .innerJoinAndSelect('setting.point', 'point')
       .where('setting.shopUuid=:shopUuid AND setting.enabled=true AND point.enabled=true', {
         shopUuid: input.shopUuid,
-      });
+      })
+      .andWhere(
+        `EXISTS (SELECT 1 FROM shop_delivery_option method_setting
+        WHERE method_setting.shop_uuid=setting.shop_uuid AND method_setting.method_code=:pickup
+          AND method_setting.enabled=true)`,
+        { pickup: DeliveryMethodCode.Pickup },
+      );
     const page = await this.pagination.read(query, input, {
-      scope: 'fulfillment.pickupPoint.available.v2',
+      scope: 'fulfillment.pickupPoint.available.v3',
       filters: { shopUuid: input.shopUuid },
       order: [{ expression: 'setting.uuid', direction: 'ASC', type: 'uuid' }],
     });

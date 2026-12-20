@@ -5,9 +5,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { OutboxModule } from '@sellgar/outbox';
 import { PaginationModule } from '@sellgar/pagination';
 
-import { CatalogController } from './catalog/catalog.controller';
 import { CatalogEventsRepository } from './catalog/catalog-events.repository';
-import { DeliveryMethodService } from './catalog/delivery-method.service';
 import { PickupPointController } from './catalog/pickup-point.controller';
 import { PickupPointService } from './catalog/pickup-point.service';
 import { ReceivingOptionsController } from './catalog/receiving-options.controller';
@@ -69,7 +67,6 @@ export const FULFILLMENT_EVENT_CLIENT = 'FULFILLMENT_EVENT_CLIENT';
   ],
   controllers: [
     HealthController,
-    CatalogController,
     ShopEventsController,
     PickupPointController,
     ShopSettingsController,
@@ -78,7 +75,6 @@ export const FULFILLMENT_EVENT_CLIENT = 'FULFILLMENT_EVENT_CLIENT';
   providers: [
     CommandRepository,
     CatalogEventsRepository,
-    DeliveryMethodService,
     PickupPointService,
     ShopSettingsService,
     ReceivingOptionsQuery,

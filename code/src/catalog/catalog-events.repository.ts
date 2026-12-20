@@ -21,18 +21,4 @@ export class CatalogEventsRepository {
       payload: { ...entity, actorUuid },
     });
   }
-
-  methodChanged(
-    manager: EntityManager,
-    method: { code: string; version: string },
-    actorUuid: string,
-  ): Promise<void> {
-    return this.writer.add(manager, {
-      eventType: 'fulfillment.delivery_method.updated.v1',
-      aggregateType: 'delivery_method',
-      aggregateId: method.code,
-      aggregateVersion: method.version,
-      payload: { ...method, actorUuid },
-    });
-  }
 }

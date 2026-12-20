@@ -11,7 +11,7 @@ import { CursorPagination } from '@sellgar/pagination';
 import { DataSource, EntityManager } from 'typeorm';
 
 import { CatalogEventsRepository } from '../src/catalog/catalog-events.repository';
-import { DeliveryMethodService } from '../src/catalog/delivery-method.service';
+import { DeliveryMethodCode } from '../src/catalog/delivery-method-code.enum';
 import { PickupPointService } from '../src/catalog/pickup-point.service';
 import { ReceivingOptionsQuery } from '../src/catalog/receiving-options.query';
 import { ShopSettingsService } from '../src/catalog/shop-settings.service';
@@ -26,7 +26,6 @@ describe('Fulfillment foundation in isolated PostgreSQL', () => {
   const actorUuid = randomUUID();
   let admin: DataSource;
   let db: DataSource;
-  let methods: DeliveryMethodService;
   let pickupPoints: PickupPointService;
   let settings: ShopSettingsService;
   let receiving: ReceivingOptionsQuery;
@@ -78,7 +77,6 @@ describe('Fulfillment foundation in isolated PostgreSQL', () => {
     );
 
     const pagination = new CursorPagination('fulfillment-integration-test-secret-32-bytes');
-    methods = new DeliveryMethodService(db, commands, events, pagination);
     pickupPoints = new PickupPointService(db, commands, events, pagination);
     settings = new ShopSettingsService(db, commands, events, pagination);
     receiving = new ReceivingOptionsQuery(db, pagination);
@@ -89,7 +87,7 @@ describe('Fulfillment foundation in isolated PostgreSQL', () => {
     await db.query(`TRUNCATE outbox_event, sync_issue, inbox_event, command_request,
       pickup_point, delivery_method, shop_projection CASCADE`);
     await db.query(`INSERT INTO delivery_method(code, name) VALUES
-      ('pickup', 'Самовывоз'), ('shipping', 'Отправка в ПВЗ')`);
+      ('pickup', 'Самовывоз'), ('courier', 'Курьерская доставка')`);
   });
 
   afterAll(async () => {
@@ -282,25 +280,20 @@ describe('Fulfillment foundation in isolated PostgreSQL', () => {
     );
   });
 
-  it('persists method events using their business identity', async () => {
-    await methods.update({
-      commandId: randomUUID(),
-      actorUuid,
-      code: 'pickup',
-      expectedVersion: '1',
-      name: 'Выдача',
-      enabled: false,
-    });
-
-    const [stored] = await db.query('SELECT aggregate_id, aggregate_version FROM outbox_event');
-
-    expect(stored).toEqual({ aggregate_id: 'pickup', aggregate_version: '2' });
+  it('stores only two fixed methods and rejects arbitrary codes at the database boundary', async () => {
+    expect(await db.query('SELECT code,name FROM delivery_method ORDER BY code')).toEqual([
+      { code: 'courier', name: 'Курьерская доставка' },
+      { code: 'pickup', name: 'Самовывоз' },
+    ]);
+    await expect(
+      db.query("INSERT INTO delivery_method(code,name) VALUES ('shipping','Отправка')"),
+    ).rejects.toMatchObject({ driverError: { code: '23514' } });
   });
 
   it('rolls back a command receipt, business effect and outbox together', async () => {
     await expect(
       commands.execute('rollback.test', randomUUID(), {}, async (manager) => {
-        await manager.query('UPDATE delivery_method SET enabled=false');
+        await manager.query("UPDATE delivery_method SET name='rollback'");
         await manager.query(
           `INSERT INTO outbox_event(uuid,producer,aggregate_type,aggregate_id,
         aggregate_version,event_type,payload) VALUES ($1,'fulfillment_srv','test','test',1,'test','{}')`,
@@ -310,7 +303,7 @@ describe('Fulfillment foundation in isolated PostgreSQL', () => {
       }),
     ).rejects.toThrow('Fail before commit');
 
-    expect((await db.query('SELECT * FROM delivery_method WHERE enabled=false')).length).toBe(0);
+    expect((await db.query("SELECT * FROM delivery_method WHERE name='rollback'")).length).toBe(0);
     expect((await db.query('SELECT * FROM command_request')).length).toBe(0);
     expect((await db.query('SELECT * FROM outbox_event')).length).toBe(0);
   });
@@ -381,37 +374,21 @@ describe('Fulfillment foundation in isolated PostgreSQL', () => {
     expect((await receiving.options({ shopUuid: snapshot.uuid, limit: 50 })).items).toEqual([]);
   });
 
-  it('creates methods freely and exposes their shared name without per-shop copies', async () => {
+  it('exposes only enabled system methods per shop, including courier with no pickup points', async () => {
     const snapshot = shop();
     await projections.synchronize(snapshot);
-    const method = await methods.create({
-      commandId: randomUUID(),
-      actorUuid,
-      name: 'Получить у стойки',
-      enabled: true,
-    });
     await settings.setOption({
       commandId: randomUUID(),
       actorUuid,
       shopUuid: snapshot.uuid,
-      methodCode: method.code,
+      methodCode: DeliveryMethodCode.Courier,
       expectedVersion: '0',
       enabled: true,
     });
     expect((await receiving.options({ shopUuid: snapshot.uuid, limit: 50 })).items).toMatchObject([
-      { name: method.name, methodCode: method.code },
+      { methodCode: 'courier', name: 'Курьерская доставка' },
     ]);
-    await methods.update({
-      commandId: randomUUID(),
-      actorUuid,
-      code: method.code,
-      expectedVersion: '1',
-      name: 'Новое название',
-      enabled: true,
-    });
-    expect((await receiving.options({ shopUuid: snapshot.uuid, limit: 50 })).items[0].name).toBe(
-      'Новое название',
-    );
+    expect((await receiving.pickupPoints({ shopUuid: snapshot.uuid, limit: 50 })).items).toEqual([]);
   });
 
   it('connects one independent point to two shops and disables only one relation', async () => {
@@ -440,7 +417,7 @@ describe('Fulfillment foundation in isolated PostgreSQL', () => {
         commandId: randomUUID(),
         actorUuid,
         shopUuid: snapshot.uuid,
-        methodCode: 'shipping',
+        methodCode: DeliveryMethodCode.Pickup,
         expectedVersion: '0',
         enabled: true,
       });
@@ -553,16 +530,12 @@ describe('Fulfillment foundation in isolated PostgreSQL', () => {
       ),
     ).toEqual([]);
   });
-  it('saves 50 methods and 50 points atomically and replays one receipt without new events', async () => {
+  it('saves both system methods and 50 points atomically and replays one receipt without new events', async () => {
     const snapshot = shop();
     await projections.synchronize(snapshot);
-    const codes = Array.from({ length: 50 }, () => randomUUID());
+    const codes = Object.values(DeliveryMethodCode);
     const pointUuids = Array.from({ length: 50 }, () => randomUUID());
     for (let index = 0; index < 50; index++) {
-      await db.query('INSERT INTO delivery_method(code,name,enabled,version) VALUES ($1,$2,true,1)', [
-        codes[index],
-        `Способ ${index}`,
-      ]);
       await db.query('INSERT INTO pickup_point(uuid,name,address,enabled,version) VALUES ($1,$2,$3,true,1)', [
         pointUuids[index],
         `ПВЗ ${index}`,
@@ -581,7 +554,7 @@ describe('Fulfillment foundation in isolated PostgreSQL', () => {
       })),
     };
     const result = await settings.save(input);
-    expect(result.methods).toHaveLength(50);
+    expect(result.methods).toHaveLength(2);
     expect(result.pickupPoints).toHaveLength(50);
     const before = await db.query('SELECT count(*)::int AS count FROM outbox_event');
     expect(JSON.parse(JSON.stringify(await settings.save(input)))).toEqual(
@@ -619,7 +592,7 @@ describe('Fulfillment foundation in isolated PostgreSQL', () => {
       commandId: randomUUID(),
       actorUuid,
       shopUuid: snapshot.uuid,
-      methods: [{ methodCode: 'pickup', expectedVersion: '0', enabled: true }],
+      methods: [{ methodCode: DeliveryMethodCode.Pickup, expectedVersion: '0', enabled: true }],
       pickupPoints: [{ pickupPointUuid: point.uuid, expectedVersion: '0', enabled: false }],
     };
     const before = await db.query('SELECT count(*)::int AS count FROM outbox_event');
@@ -642,14 +615,14 @@ describe('Fulfillment foundation in isolated PostgreSQL', () => {
       commandId: randomUUID(),
       actorUuid,
       shopUuid: snapshot.uuid,
-      methodCode: 'shipping',
+      methodCode: DeliveryMethodCode.Courier,
       expectedVersion: '0',
       enabled: true,
     });
     const input = {
       actorUuid,
       shopUuid: snapshot.uuid,
-      methods: [{ methodCode: 'pickup', expectedVersion: '0', enabled: true }],
+      methods: [{ methodCode: DeliveryMethodCode.Pickup, expectedVersion: '0', enabled: true }],
       pickupPoints: [],
     };
     const results = await Promise.allSettled([
@@ -658,7 +631,7 @@ describe('Fulfillment foundation in isolated PostgreSQL', () => {
     ]);
     expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
     expect(results.filter((result) => result.status === 'rejected')).toHaveLength(1);
-    expect((await settings.methodSetting(snapshot.uuid, 'shipping')).setting).toMatchObject({
+    expect((await settings.methodSetting(snapshot.uuid, DeliveryMethodCode.Courier)).setting).toMatchObject({
       enabled: true,
       version: '1',
     });
@@ -688,7 +661,7 @@ describe('Fulfillment foundation in isolated PostgreSQL', () => {
       commandId: randomUUID(),
       actorUuid,
       shopUuid: snapshot.uuid,
-      methodCode: 'pickup',
+      methodCode: DeliveryMethodCode.Pickup,
       expectedVersion: '0',
       enabled: true,
     });

@@ -14,6 +14,7 @@ import { CommandRepository } from '../common/command.repository';
 import { checkedVersion } from '../common/version';
 import { ShopProjectionModel } from '../integration/shop/shop-projection.model';
 import { CatalogEventsRepository } from './catalog-events.repository';
+import { DeliveryMethodCode } from './delivery-method-code.enum';
 import { DeliveryMethodModel } from './delivery-method.model';
 import { PickupPointModel } from './pickup-point.model';
 import { SaveShopSettingsDto, ShopMethodChangeDto, ShopPointChangeDto } from './dto/save-shop-settings.dto';
@@ -56,7 +57,7 @@ export class ShopSettingsService {
     };
   }
 
-  async methodSetting(shopUuid: string, methodCode: string) {
+  async methodSetting(shopUuid: string, methodCode: DeliveryMethodCode) {
     await this.assertShop(shopUuid);
     const method = await this.source.getRepository(DeliveryMethodModel).findOneBy({ code: methodCode });
     if (!method) throw new NotFoundException('Delivery method not found');

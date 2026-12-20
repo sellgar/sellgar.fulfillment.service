@@ -10,6 +10,7 @@ import {
 } from 'typeorm';
 
 import { ShopProjectionModel } from '../integration/shop/shop-projection.model';
+import { DeliveryMethodCode } from './delivery-method-code.enum';
 import { DeliveryMethodModel } from './delivery-method.model';
 
 @Entity('shop_delivery_option')
@@ -26,7 +27,7 @@ export class ShopDeliveryOptionModel {
   shop: ShopProjectionModel;
 
   @Column({ name: 'method_code', type: 'text' })
-  methodCode: string;
+  methodCode: DeliveryMethodCode;
 
   @ManyToOne(() => DeliveryMethodModel, { onDelete: 'RESTRICT' })
   @JoinColumn({ name: 'method_code', referencedColumnName: 'code' })
