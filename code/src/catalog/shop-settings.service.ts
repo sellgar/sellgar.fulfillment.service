@@ -16,6 +16,7 @@ import { ShopProjectionModel } from '../integration/shop/shop-projection.model';
 import { CatalogEventsRepository } from './catalog-events.repository';
 import { DeliveryMethodModel } from './delivery-method.model';
 import { PickupPointModel } from './pickup-point.model';
+import { SaveShopSettingsDto, ShopMethodChangeDto, ShopPointChangeDto } from './dto/save-shop-settings.dto';
 import { SetShopDeliveryOptionDto } from './dto/set-shop-delivery-option.dto';
 import { SetShopPickupPointDto } from './dto/set-shop-pickup-point.dto';
 import { ShopQueryDto } from './dto/shop-query.dto';
@@ -99,31 +100,29 @@ export class ShopSettingsService {
     return { point, setting };
   }
 
+  save(input: SaveShopSettingsDto) {
+    for (const change of [...input.methods, ...input.pickupPoints]) {
+      if (change.expectedVersion !== '0') checkedVersion(change.expectedVersion);
+    }
+    return this.commands.execute('shop_settings.save', input.commandId, input, async (manager) => {
+      await this.lockShop(manager, input.shopUuid);
+      const methods: ShopDeliveryOptionModel[] = [];
+      const pickupPoints: ShopPickupPointModel[] = [];
+      for (const change of input.methods) {
+        methods.push(await this.applyMethod(manager, input.shopUuid, change, input.actorUuid));
+      }
+      for (const change of input.pickupPoints) {
+        pickupPoints.push(await this.applyPoint(manager, input.shopUuid, change, input.actorUuid));
+      }
+      return { shopUuid: input.shopUuid, methods, pickupPoints };
+    });
+  }
+
   setOption(input: SetShopDeliveryOptionDto): Promise<ShopDeliveryOptionModel> {
     if (input.expectedVersion !== '0') checkedVersion(input.expectedVersion);
     return this.commands.execute('shop_delivery_option.set.v2', input.commandId, input, async (manager) => {
       await this.lockShop(manager, input.shopUuid);
-      if (!(await manager.existsBy(DeliveryMethodModel, { code: input.methodCode })))
-        throw new NotFoundException('Delivery method not found');
-      const current = await manager.findOneBy(ShopDeliveryOptionModel, {
-        shopUuid: input.shopUuid,
-        methodCode: input.methodCode,
-      });
-      if ((current?.version ?? '0') !== input.expectedVersion)
-        throw new ConflictException('Shop delivery option version conflict');
-      const option =
-        current ??
-        manager.create(ShopDeliveryOptionModel, {
-          uuid: randomUUID(),
-          shopUuid: input.shopUuid,
-          methodCode: input.methodCode,
-          version: '0',
-        });
-      option.enabled = input.enabled;
-      option.version = String(BigInt(option.version) + 1n);
-      await manager.save(option);
-      await this.events.changed(manager, 'shop_delivery_option', option, input.actorUuid);
-      return option;
+      return this.applyMethod(manager, input.shopUuid, input, input.actorUuid);
     });
   }
 
@@ -131,27 +130,7 @@ export class ShopSettingsService {
     if (input.expectedVersion !== '0') checkedVersion(input.expectedVersion);
     return this.commands.execute('shop_pickup_point.set', input.commandId, input, async (manager) => {
       await this.lockShop(manager, input.shopUuid);
-      if (!(await manager.existsBy(PickupPointModel, { uuid: input.pickupPointUuid })))
-        throw new NotFoundException('Pickup point not found');
-      const current = await manager.findOneBy(ShopPickupPointModel, {
-        shopUuid: input.shopUuid,
-        pickupPointUuid: input.pickupPointUuid,
-      });
-      if ((current?.version ?? '0') !== input.expectedVersion)
-        throw new ConflictException('Shop pickup point version conflict');
-      const setting =
-        current ??
-        manager.create(ShopPickupPointModel, {
-          uuid: randomUUID(),
-          shopUuid: input.shopUuid,
-          pickupPointUuid: input.pickupPointUuid,
-          version: '0',
-        });
-      setting.enabled = input.enabled;
-      setting.version = String(BigInt(setting.version) + 1n);
-      await manager.save(setting);
-      await this.events.changed(manager, 'shop_pickup_point', setting, input.actorUuid);
-      return setting;
+      return this.applyPoint(manager, input.shopUuid, input, input.actorUuid);
     });
   }
 
@@ -187,6 +166,64 @@ export class ShopSettingsService {
       pointCount: byPoint.get(shopUuid)?.count ?? 0,
       pointNames: byPoint.get(shopUuid)?.names ?? [],
     }));
+  }
+
+  private async applyMethod(
+    manager: EntityManager,
+    shopUuid: string,
+    input: ShopMethodChangeDto,
+    actorUuid: string,
+  ) {
+    if (!(await manager.existsBy(DeliveryMethodModel, { code: input.methodCode })))
+      throw new NotFoundException('Delivery method not found');
+    const current = await manager.findOneBy(ShopDeliveryOptionModel, {
+      shopUuid,
+      methodCode: input.methodCode,
+    });
+    if ((current?.version ?? '0') !== input.expectedVersion)
+      throw new ConflictException('Shop delivery option version conflict');
+    const option =
+      current ??
+      manager.create(ShopDeliveryOptionModel, {
+        uuid: randomUUID(),
+        shopUuid,
+        methodCode: input.methodCode,
+        version: '0',
+      });
+    option.enabled = input.enabled;
+    option.version = String(BigInt(option.version) + 1n);
+    await manager.save(option);
+    await this.events.changed(manager, 'shop_delivery_option', option, actorUuid);
+    return option;
+  }
+
+  private async applyPoint(
+    manager: EntityManager,
+    shopUuid: string,
+    input: ShopPointChangeDto,
+    actorUuid: string,
+  ) {
+    if (!(await manager.existsBy(PickupPointModel, { uuid: input.pickupPointUuid })))
+      throw new NotFoundException('Pickup point not found');
+    const current = await manager.findOneBy(ShopPickupPointModel, {
+      shopUuid,
+      pickupPointUuid: input.pickupPointUuid,
+    });
+    if ((current?.version ?? '0') !== input.expectedVersion)
+      throw new ConflictException('Shop pickup point version conflict');
+    const setting =
+      current ??
+      manager.create(ShopPickupPointModel, {
+        uuid: randomUUID(),
+        shopUuid,
+        pickupPointUuid: input.pickupPointUuid,
+        version: '0',
+      });
+    setting.enabled = input.enabled;
+    setting.version = String(BigInt(setting.version) + 1n);
+    await manager.save(setting);
+    await this.events.changed(manager, 'shop_pickup_point', setting, actorUuid);
+    return setting;
   }
 
   private async assertShop(uuid: string): Promise<void> {

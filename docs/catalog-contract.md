@@ -57,12 +57,27 @@ Receipt, изменение, версия и outbox фиксируются од�
 историей операций, но удалённые команды больше не обслуживаются. События способов
 сохраняют прежний контракт `fulfillment.delivery_method.updated.v1`.
 
+## Пакетное сохранение выбора магазина
+
+`fulfillment.shop.saveSettings` / `PUT /shops/:shopUuid/settings` принимает commandId,
+methods: [{methodCode, expectedVersion, enabled}] и pickupPoints:
+[{pickupPointUuid, expectedVersion, enabled}]. Массивы обязательны, могут быть пустыми;
+до 1000 изменений каждого вида, без повторов идентичностей. Это набор изменений,
+а не полная замена: отсутствующие в пакете связи остаются прежними.
+
+Одна транзакция под блокировкой магазина проверяет версии изменяемых связей,
+сохраняет все изменения, outbox и один receipt. Любая ошибка откатывает весь пакет.
+Повтор неизвестного результата использует тот же commandId и исходные версии.
+Ответ — {shopUuid, methods, pickupPoints} с записанными связями. Старые точечные
+команды используют те же внутренние операции; форма Admin их не вызывает.
+
 ## Admin HTTP
 
 Существующая Admin session, префикс `/v1/fulfillment`, no-store, проверенные Entity:
 
 - `GET|POST /methods`, `GET|PATCH /methods/:methodCode`.
 - `GET|POST /pickup-points`, `GET|PATCH /pickup-points/:uuid`.
+- `PUT /shops/:shopUuid/settings` — атомарное сохранение изменений обоих списков.
 - `GET /shops/:shopUuid/method-settings[/:methodCode]`.
 - `PUT /shops/:shopUuid/options/:methodCode` — только commandId, expectedVersion, enabled.
 - `GET /shops/:shopUuid/pickup-point-settings[/:uuid]`.

@@ -1,6 +1,7 @@
 import { Controller } from '@nestjs/common';
 import { MessagePattern, Payload } from '@nestjs/microservices';
 
+import { SaveShopSettingsDto } from './dto/save-shop-settings.dto';
 import { ShopSummariesDto } from './dto/shop-summaries.dto';
 import { SetShopDeliveryOptionDto } from './dto/set-shop-delivery-option.dto';
 import { SetShopPickupPointDto } from './dto/set-shop-pickup-point.dto';
@@ -12,6 +13,11 @@ import { ShopSettingsService } from './shop-settings.service';
 @Controller()
 export class ShopSettingsController {
   constructor(private readonly settings: ShopSettingsService) {}
+
+  @MessagePattern({ cmd: 'fulfillment.shop.saveSettings' })
+  save(@Payload() input: SaveShopSettingsDto) {
+    return this.settings.save(input);
+  }
 
   @MessagePattern({ cmd: 'fulfillment.shop.summaries' })
   summaries(@Payload() input: ShopSummariesDto) {

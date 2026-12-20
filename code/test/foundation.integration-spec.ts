@@ -553,6 +553,117 @@ describe('Fulfillment foundation in isolated PostgreSQL', () => {
       ),
     ).toEqual([]);
   });
+  it('saves 50 methods and 50 points atomically and replays one receipt without new events', async () => {
+    const snapshot = shop();
+    await projections.synchronize(snapshot);
+    const codes = Array.from({ length: 50 }, () => randomUUID());
+    const pointUuids = Array.from({ length: 50 }, () => randomUUID());
+    for (let index = 0; index < 50; index++) {
+      await db.query('INSERT INTO delivery_method(code,name,enabled,version) VALUES ($1,$2,true,1)', [
+        codes[index],
+        `Способ ${index}`,
+      ]);
+      await db.query('INSERT INTO pickup_point(uuid,name,address,enabled,version) VALUES ($1,$2,$3,true,1)', [
+        pointUuids[index],
+        `ПВЗ ${index}`,
+        `Адрес ${index}`,
+      ]);
+    }
+    const input = {
+      commandId: randomUUID(),
+      actorUuid,
+      shopUuid: snapshot.uuid,
+      methods: codes.map((methodCode) => ({ methodCode, expectedVersion: '0', enabled: true })),
+      pickupPoints: pointUuids.map((pickupPointUuid) => ({
+        pickupPointUuid,
+        expectedVersion: '0',
+        enabled: true,
+      })),
+    };
+    const result = await settings.save(input);
+    expect(result.methods).toHaveLength(50);
+    expect(result.pickupPoints).toHaveLength(50);
+    const before = await db.query('SELECT count(*)::int AS count FROM outbox_event');
+    expect(JSON.parse(JSON.stringify(await settings.save(input)))).toEqual(
+      JSON.parse(JSON.stringify(result)),
+    );
+    expect(await db.query('SELECT count(*)::int AS count FROM outbox_event')).toEqual(before);
+    expect(
+      await db.query(
+        "SELECT count(*)::int AS count FROM command_request WHERE command_type='shop_settings.save'",
+      ),
+    ).toEqual([{ count: 1 }]);
+    await expect(settings.save({ ...input, pickupPoints: [] })).rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it('rolls back every link, event and receipt when a later member conflicts', async () => {
+    const snapshot = shop();
+    await projections.synchronize(snapshot);
+    const point = await pickupPoints.create({
+      commandId: randomUUID(),
+      actorUuid,
+      name: 'ПВЗ',
+      address: 'Адрес',
+      enabled: true,
+      instructions: null,
+    });
+    const pointLink = await settings.setPickupPoint({
+      commandId: randomUUID(),
+      actorUuid,
+      shopUuid: snapshot.uuid,
+      pickupPointUuid: point.uuid,
+      expectedVersion: '0',
+      enabled: true,
+    });
+    const command = {
+      commandId: randomUUID(),
+      actorUuid,
+      shopUuid: snapshot.uuid,
+      methods: [{ methodCode: 'pickup', expectedVersion: '0', enabled: true }],
+      pickupPoints: [{ pickupPointUuid: point.uuid, expectedVersion: '0', enabled: false }],
+    };
+    const before = await db.query('SELECT count(*)::int AS count FROM outbox_event');
+    await expect(settings.save(command)).rejects.toBeInstanceOf(ConflictException);
+    expect(await db.query('SELECT count(*)::int AS count FROM shop_delivery_option')).toEqual([{ count: 0 }]);
+    expect((await settings.pickupPointSetting(snapshot.uuid, point.uuid)).setting).toMatchObject({
+      enabled: true,
+      version: pointLink.version,
+    });
+    expect(await db.query('SELECT count(*)::int AS count FROM outbox_event')).toEqual(before);
+    expect(
+      await db.query('SELECT command_id FROM command_request WHERE command_id=$1', [command.commandId]),
+    ).toEqual([]);
+  });
+
+  it('serializes competing batch saves and leaves unrelated links unchanged', async () => {
+    const snapshot = shop();
+    await projections.synchronize(snapshot);
+    await settings.setOption({
+      commandId: randomUUID(),
+      actorUuid,
+      shopUuid: snapshot.uuid,
+      methodCode: 'shipping',
+      expectedVersion: '0',
+      enabled: true,
+    });
+    const input = {
+      actorUuid,
+      shopUuid: snapshot.uuid,
+      methods: [{ methodCode: 'pickup', expectedVersion: '0', enabled: true }],
+      pickupPoints: [],
+    };
+    const results = await Promise.allSettled([
+      settings.save({ ...input, commandId: randomUUID() }),
+      settings.save({ ...input, commandId: randomUUID() }),
+    ]);
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+    expect(results.filter((result) => result.status === 'rejected')).toHaveLength(1);
+    expect((await settings.methodSetting(snapshot.uuid, 'shipping')).setting).toMatchObject({
+      enabled: true,
+      version: '1',
+    });
+  });
+
   it('summarizes connections in one bounded request and distinguishes a missing projection', async () => {
     const snapshot = shop(),
       missing = randomUUID();
