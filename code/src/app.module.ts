@@ -7,9 +7,6 @@ import { PaginationModule } from '@sellgar/pagination';
 
 import { CatalogController } from './catalog/catalog.controller';
 import { CatalogEventsRepository } from './catalog/catalog-events.repository';
-import { CarrierService } from './catalog/carrier.service';
-import { CarrierPickupPointController } from './catalog/carrier-pickup-point.controller';
-import { CarrierPickupPointService } from './catalog/carrier-pickup-point.service';
 import { DeliveryMethodService } from './catalog/delivery-method.service';
 import { PickupPointController } from './catalog/pickup-point.controller';
 import { PickupPointService } from './catalog/pickup-point.service';
@@ -75,17 +72,14 @@ export const FULFILLMENT_EVENT_CLIENT = 'FULFILLMENT_EVENT_CLIENT';
     CatalogController,
     ShopEventsController,
     PickupPointController,
-    CarrierPickupPointController,
     ShopSettingsController,
     ReceivingOptionsController,
   ],
   providers: [
     CommandRepository,
     CatalogEventsRepository,
-    CarrierService,
     DeliveryMethodService,
     PickupPointService,
-    CarrierPickupPointService,
     ShopSettingsService,
     ReceivingOptionsQuery,
     ShopProjectionRepository,

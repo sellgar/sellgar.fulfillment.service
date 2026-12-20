@@ -1,157 +1,92 @@
-# Справочники и варианты получения, v1
+# Независимые справочники получения
 
-Статус: реализованы хранение, RMQ и административные HTTP-адаптеры. Формы управления,
-покупательский gateway и оформление Order ещё подключаются. Этот документ не объявляет
-готовым весь процесс исполнения.
+Согласовано пользователем 2026-12-20; заменяет carrier-centric модель и точки на адресах Shop.
+Документ описывает каталожный срез исходников. Наличие этих query не означает
+завершённую интеграцию витрины, Order или операционного исполнения.
 
-## Владельцы и связи
+## Владение и поведение
 
-- `delivery_method`: два поддерживаемых алгоритма `pickup` и `shipping`. Администратор меняет
-  подпись и доступность, но не создаёт новый алгоритм добавлением строки.
-- `carrier`: общий справочник перевозчиков. `code` стабилен и уникален, `name` и `enabled` меняются.
-- `carrier_pickup_point`: вручную заведённый ПВЗ перевозчика. Его `code` уникален внутри перевозчика;
-  одинаковые коды у разных перевозчиков допустимы. Смена перевозчика существующего ПВЗ запрещена.
-- `shop_delivery_option`: настройка способа получения конкретного магазина, уникальная по
-  `(shop_uuid, method_code)`. Собственные подпись, порядок и доступность магазина.
-- `shop_carrier`: разрешённый для назначения перевозчик магазина, уникальный по паре UUID.
-  Покупатель не выбирает перевозчика при оформлении.
-- `pickup_point`: настройка точки самовывоза, связанная с UUID адреса Shop и магазина составным FK.
-  Фактический адрес редактируется только в Shop; отдельной копии для редактирования нет.
-- `shop_projection` / `shop_address_projection`: минимальные локальные проекции, исходные UUID
-  сохраняются. Межбазовых FK и запросов к чужим таблицам нет.
+Fulfillment владеет двумя общими справочниками:
 
-Отключение применяется к новым вариантам и назначениям. Оно не означает отмены уже принятых
-обязательств. Фиксация условий и состояния конкретного исполнения — отдельный контракт Order/Fulfillment.
+- `delivery_method`: свободно создаваемое наименование, enabled, version и стабильный code.
+  Code новых записей генерируется сервисом и не вводится менеджером; прежние идентификаторы
+  pickup/shipping сохраняются только как идентичности существующих записей.
+  Никаких ветвлений процесса по code или названию способа нет.
+- `pickup_point`: UUID, наименование, собственный текстовый адрес, инструкции, enabled, version.
+  Для создания не требуется магазин, адрес Shop или перевозчик.
 
-## Команды и чтение RMQ
+`shop_delivery_option` и `shop_pickup_point` — независимые связи магазина со справочниками.
+Они имеют отдельные UUID, enabled и version; уникальна пара магазин/запись справочника.
+Нет копий наименования или адреса в настройках магазина. Один ПВЗ подключается к многим магазинам.
+Между способом и ПВЗ дополнительной связи нет: все подключённые ПВЗ магазина доступны
+при любом его подключённом способе. Получение первого выпуска бесплатное.
 
-| Команда                                 | Вход сверх курсора / общей команды                                          | Результат                                                 |
-| --------------------------------------- | --------------------------------------------------------------------------- | --------------------------------------------------------- |
-| `fulfillment.deliveryMethod.list`       | `{}`                                                                        | конечный массив способов                                  |
-| `fulfillment.deliveryMethod.update`     | `code`, `expectedVersion`, `name`, `enabled`                                | способ                                                    |
-| `fulfillment.carrier.list`              | `limit`, `nextToken?`                                                       | страница перевозчиков                                     |
-| `fulfillment.carrier.get`               | `uuid`                                                                      | перевозчик                                                |
-| `fulfillment.carrier.create`            | `code`, `name`, `enabled`                                                   | перевозчик                                                |
-| `fulfillment.carrier.update`            | `uuid`, `expectedVersion`, `name`, `enabled`                                | перевозчик                                                |
-| `fulfillment.carrierPickupPoint.list`   | `carrierUuid`                                                               | страница ПВЗ                                              |
-| `fulfillment.carrierPickupPoint.get`    | `carrierUuid`, `uuid`                                                       | ПВЗ                                                       |
-| `fulfillment.carrierPickupPoint.create` | `carrierUuid`, `code`, `name`, `address`, `instructions?`, `enabled`        | ПВЗ                                                       |
-| `fulfillment.carrierPickupPoint.update` | поля создания, `uuid`, `expectedVersion`                                    | ПВЗ                                                       |
-| `fulfillment.shop.options`              | `shopUuid`                                                                  | конечный массив настроек способов                         |
-| `fulfillment.shop.setOption`            | `shopUuid`, `methodCode`, `expectedVersion`, `name`, `enabled`, `sortOrder` | настройка                                                 |
-| `fulfillment.shop.carriers`             | `shopUuid`                                                                  | страница назначений                                       |
-| `fulfillment.shop.setCarrier`           | `shopUuid`, `carrierUuid`, `expectedVersion`, `enabled`                     | назначение                                                |
-| `fulfillment.shop.addresses`            | `shopUuid`                                                                  | страница проекций адресов самовывоза, включая исключённые |
-| `fulfillment.pickupPoint.list`          | `shopUuid`                                                                  | страница точек, включая отключённые                       |
-| `fulfillment.pickupPoint.get`           | `shopUuid`, `uuid`                                                          | точка                                                     |
-| `fulfillment.pickupPoint.create`        | `shopUuid`, `addressUuid`, `name`, `instructions?`, `enabled`               | точка                                                     |
-| `fulfillment.pickupPoint.update`        | поля создания, `uuid`, `expectedVersion`                                    | точка                                                     |
+Перевозчик не является справочником или условием выбора. Менеджер организует
+конкретную перевозку отдельно. Модель исполнения Order/Store этим исправлением не расширяется.
 
-Каждая изменяющая команда содержит стабильный `commandId` (UUID) и проверенный `actorUuid`.
-UUID команд и контекста нормализуются на входе сервиса к нижнему регистру, как в Store;
-другой регистр того же commandId не создаёт отдельную блокировку или повторный эффект.
-Они не требуются чтению. `expectedVersion` и `version` — десятичные строки; перевод через
-JS number запрещён. Для первого `setOption` / `setCarrier` используется `expectedVersion: "0"`;
-для изменения — текущая положительная версия. Версия точки не является версией адреса Shop.
+Shop владеет магазином и его собственными адресами. Fulfillment хранит только
+проекцию UUID, name, sourceVersion магазина, outbox/inbox и recovery версий.
+Адреса Shop не валидируются и не сохраняются в проекции Fulfillment и не влияют на ПВЗ.
 
-Коллекции с произвольным размером: `{ items, meta: { limit, nextToken } }`, limit 1–100;
-дальнейшее чтение — только по nextToken, конец — null. Нет totalRows и offset.
-Массивы способов ограничены двумя поддерживаемыми алгоритмами и не имеют курсора.
+## Команды, повторы и чтения
 
-Эффект команды, квитанция повтора и outbox записываются одной транзакцией. Изменённое содержимое
-с прежним commandId даёт 409. Порядок JSON-полей не влияет на распознавание повтора; порядок
-элементов массивов сохраняет значение. Конкурентное изменение прежней версии даёт 409.
-Неизвестный объект чтения — 404; чужой магазин/перевозчик в scoped чтении также даёт 404.
+Команды принимают commandId и actorUuid; update требует положительную строковую expectedVersion.
+Первое подключение записи магазина использует expectedVersion `"0"`. Повтор commandId
+с тем же содержимым возвращает сохранённый результат; другое содержимое — конфликт.
+Receipt, изменение, версия и outbox фиксируются одной транзакцией. Версии bigint не переводятся в JS number.
+Конкурирующие подключения сериализуются по магазину; обновления справочника блокируют запись.
 
-## Чтение для оформления
+Все списки используют общую cursor pagination (limit 1..100, nextToken), включая
+свободно пополняемые способы. Курсоры настроек привязаны к shopUuid.
+Административные списки сохраняют отключённые записи. Чтения `*Settings` возвращают
+страницу всех записей справочника с nullable настройкой выбранного магазина:
+`{ method, setting }` или `{ point, setting }`. `setting:null` означает отсутствие связи.
 
-- `fulfillment.receivingOptions.get { shopUuid }`: массив `{ uuid, version, methodCode, name, costType: 'free' }`.
-- `fulfillment.pickupPoint.available { shopUuid, limit, nextToken? }`: только доступные точки с
-  `{ uuid, version, name, address, addressVersion, instructions }`. `addressVersion` — версия источника Shop.
-- `fulfillment.carrierPickupPoint.available { carrierUuid, limit, nextToken? }`: доступные ПВЗ
-  назначенного перевозчика. Авторизованную привязку перевозчика к конкретному исполнению
-  должен проверить владелец заказа/исполнения перед открытием покупательского маршрута.
+Клиентские query `fulfillment.receivingOptions.get` и `fulfillment.pickupPoint.available`
+возвращают только enabled связи с enabled записью справочника. Их доступность не
+зависит от перевозчиков или адресов Shop. Неизвестная проекция магазина — 503,
+готовый магазин без настроек — пустая страница.
 
-Самовывоз появляется при включённых глобальном способе, настройке магазина и хотя бы одной
-точке с действующим pickup-адресом Shop. Отправка появляется при включённых способе/настройке,
-разрешённом активном перевозчике магазина и хотя бы одном его активном ПВЗ.
-Не готовая проекция магазина в покупательском запросе — 503, а не ложный пустой справочник.
-Эти чтения не заменяют серверную проверку и фиксацию выбора при оформлении.
+`fulfillment.shop.summaries` принимает до 100 UUID магазинов, возвращает готовность проекции,
+количество подключённых способов/точек и первые три названия каждого списка.
+Это краткое административное представление подключений, включая записи, временно
+выключенные глобально. Оно не заменяет query доступности для checkout.
 
-## Shop: события и восстановление
+События изменённых pickup_point/shop_delivery_option и новых shop_pickup_point имеют
+`fulfillment.<aggregate>.updated.v2`, schemaVersion=2. Старые события и receipts остаются
+историей операций, но удалённые команды больше не обслуживаются. События способов
+сохраняют прежний контракт `fulfillment.delivery_method.updated.v1`.
 
-Источник публикует `shop.created` / `shop.updated`, producer=`shop_srv`, aggregateType=`shop`,
-**aggregateId**=`Shop.uuid`, aggregateVersion=`Shop.version`, schemaVersion=3, полный payload Shop.
-Fulfillment принимает только минимальный проверенный снимок UUID, версии, имени и адресов;
-юридические реквизиты и контакты не сохраняются в inbox/проекции.
+## Admin HTTP
 
-Последовательные версии применяются атомарно. Повторы/устаревшие версии не откатывают проекцию.
-Разрыв паркуется, затем запрашивается авторитетный снимок `shop.getByUuid`. При старте выполняется
-курсорный bootstrap через `shop.getAll`. Чужой UUID в восстановленном ответе отклоняется.
-ACK события отправляется после долговечной записи, включая parking; доступность Shop
-не влияет на ACK уже сохранённого события. Восстановлением управляет один фоновый worker.
-Ошибка отдельного магазина не прерывает batch; last_attempt_at сохраняется перед RPC,
-ещё не обработанные магазины получают приоритет перед повторными попытками. Ошибки
-bootstrap не блокируют известные issues, невалидный Shop не прерывает остальную страницу.
-Для ошибки до записи предусмотрен повтор с задержкой 1 секунда и prefetch=1;
-невалидное сообщение отправляется в отдельную dead-letter очередь.
-UUID события, магазина и адресов приводятся к нижнему регистру до сравнения,
-проверки уникальности и блокировок. Внутренний журнал recovery содержит фазу,
-безопасный UUID и вид отказа, но не полный payload или credentials.
+Существующая Admin session, префикс `/v1/fulfillment`, no-store, проверенные Entity:
 
-Shop сохраняет UUID при редактировании/перестановке адресов. Отсутствующие в очередном снимке
-адреса остаются в Fulfillment с `present=false`, обеспечивая FK прежних точек. Такая точка больше
-не предлагается новым заказам, но её можно отключить в админке. Повторяющиеся UUID адресов
-в одном снимке или попытка перенести UUID к другому магазину отклоняются целиком.
+- `GET|POST /methods`, `GET|PATCH /methods/:methodCode`.
+- `GET|POST /pickup-points`, `GET|PATCH /pickup-points/:uuid`.
+- `GET /shops/:shopUuid/method-settings[/:methodCode]`.
+- `PUT /shops/:shopUuid/options/:methodCode` — только commandId, expectedVersion, enabled.
+- `GET /shops/:shopUuid/pickup-point-settings[/:uuid]`.
+- `PUT /shops/:shopUuid/pickup-points/:uuid` — только commandId, expectedVersion, enabled.
+- `GET /shop-summaries?shopUuids=<comma-separated UUIDs>` — пакетное чтение для списка магазинов.
 
-## Административный HTTP
+Автор берётся из сессии, идентичности — из path. Старых routes `/carriers`,
+`/carrier-settings`, `/shops/:shopUuid/addresses` и создания ПВЗ внутри магазина нет.
+Fulfillment не предоставляет публичного HTTP CRUD; внутренний HTTP — health.
 
-Admin Gateway, существующая административная сессия, префикс `/v1/fulfillment`:
+## Миграция и доставка
 
-- `GET /methods`, `PATCH /methods/:methodCode`.
-- `GET|POST /carriers`, `GET|PATCH /carriers/:uuid`.
-- `GET|POST /carriers/:carrierUuid/pickup-points`, `GET|PATCH .../:uuid`.
-- `GET /shops/:shopUuid/options`, `PUT .../options/:methodCode`.
-- `GET /shops/:shopUuid/carriers`, `PUT .../carriers/:carrierUuid`.
-- `GET /shops/:shopUuid/addresses`.
-- `GET|POST /shops/:shopUuid/pickup-points`, `GET|PATCH .../:uuid`.
+Миграция `IndependentReceivingCatalogs1797760000000` работает поверх ранее опубликованных миграций:
+сохраняет UUID, версии, поля и собственные адреса прежних точек обоих типов;
+прямые связи точек магазина переносятся в shop_pickup_point. Адрес переносится один раз
+и больше не синхронизируется из Shop. Недоступные адреса не становятся доступными при переносе.
+Прежние ПВЗ перевозчиков становятся общими точками; настройки перевозчика не интерпретируются
+как новые подключения конкретных ПВЗ к магазину. Копии имён/сортировки способов в настройках
+магазина, carrier/shop_carrier/carrier_pickup_point/shop_address_projection удаляются.
 
-HTTP body передаёт поля изменения и commandId. UUID контекста берутся из маршрута, actorUuid —
-из проверенной сессии; присланный клиентом автор не используется. Ответы проверяются по явным
-Entity с whitelist, помечаются `Cache-Control: no-store`. Сам Fulfillment публичного HTTP CRUD
-не открывает; внутренний HTTP используется для `/health`.
+Автоматического down нет: новая связь many-to-many не представима старой схемой без потерь.
+Нужны согласованная доставка сервиса/gateway/frontend и резервная копия перед миграцией среды.
+История старых миграций не переписывается. Рабочие данные этой задачей не очищаются.
 
-События `fulfillment.<aggregate_type>.updated.v1` и `fulfillment.delivery_method.updated.v1`
-являются внутренними, записываются через общий outbox. Это не будущий контракт перевозчика.
-Карточки товаров и их состав справочниками не запрашиваются и не передаются.
-
-## Проверки
-
-- Unit и сборка сервиса, интеграция PostgreSQL на случайной схеме: повтор/конкуренция, FK,
-  cursor, проекции и recovery, изоляция магазинов, доступность и выключение настроек.
-- В Admin Gateway: `yarn test --runInBand fulfillment.http.spec.ts` — HTTP/session/DTO boundary.
-- Из Sellgar workspace: `node agent/scripts/smoke-shop-address-identity.cjs` — настоящие HTTP,
-  RMQ, outbox и PostgreSQL, отдельные случайные схемы, очереди и exchange. Сборки Shop,
-  Fulfillment и Admin Gateway должны быть актуальны. По умолчанию credentials читаются
-  из локального Cart env, альтернативный путь задаёт `SHOP_TEST_ENV_FILE`; значения не выводятся.
-  Auth harness изолирован от рабочего Identity, отдельные HTTP-тесты проверяют существующий guard.
-
-## Административное управление получением магазина
-
-- `fulfillment.shop.carrierSettings { shopUuid, limit, nextToken? }` возвращает страницу
-  `{ carrier, setting }`: все глобальные перевозчики, включая отключённых, с настройкой
-  только указанного магазина; `setting: null` означает отсутствие связи. Курсор привязан к магазину.
-- `fulfillment.shop.carrierSetting { shopUuid, carrierUuid }` возвращает ту же модель для
-  формы создания/изменения настройки. Неизвестный перевозчик — 404; неготовая проекция магазина — 503.
-- Прежний `fulfillment.shop.carriers` сохраняет семантику страницы уже существующих назначений.
-  Команда `setCarrier` и её ответ не меняются; первая настройка использует `expectedVersion: "0"`.
-- `pickupPoint.list/get` включают связанную `address`: минимальную проекцию адреса Shop,
-  включая `present`, `type` и `sourceVersion`. Исключённый адрес не исчезает из карточки
-  существующей точки; для него сохраняется последняя версия фактически полученных данных.
-  Создание/изменение точки по-прежнему возвращает прежнюю командную сущность без обязательной relation.
-- Admin HTTP: `GET /v1/fulfillment/shops/:shopUuid/carrier-settings`,
-  `GET .../carrier-settings/:carrierUuid`. Чтения под существующей Admin-сессией, `no-store`.
-  Gateway и frontend явно валидируют вложенные read models; дополнительных HTTP/RMQ запросов
-  на каждую строку страницы не требуется.
-- Порядок доставки: сервис и gateway с расширенными чтениями, затем frontend-потребитель.
-  Схема БД и события не меняются.
+Проверки: unit/build, изолированные PostgreSQL integration (включая переход заполненной
+старой схемы), Admin HTTP harness и `agent/scripts/smoke-shop-address-identity.cjs`
+из Sellgar workspace (HTTP, настоящие RMQ/outbox, отдельные схемы/очереди, cleanup).

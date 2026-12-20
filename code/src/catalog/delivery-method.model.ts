@@ -3,7 +3,7 @@ import { Column, CreateDateColumn, Entity, PrimaryColumn, UpdateDateColumn } fro
 @Entity('delivery_method')
 export class DeliveryMethodModel {
   @PrimaryColumn('text')
-  code: 'pickup' | 'shipping';
+  code: string;
 
   @Column({ type: 'text' })
   name: string;

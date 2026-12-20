@@ -8,13 +8,13 @@ export class CatalogEventsRepository {
 
   changed(
     manager: EntityManager,
-    aggregateType:
-      'carrier' | 'pickup_point' | 'carrier_pickup_point' | 'shop_delivery_option' | 'shop_carrier',
+    aggregateType: 'pickup_point' | 'shop_delivery_option' | 'shop_pickup_point',
     entity: { uuid: string; version: string },
     actorUuid: string,
   ): Promise<void> {
     return this.writer.add(manager, {
-      eventType: `fulfillment.${aggregateType}.updated.v1`,
+      eventType: `fulfillment.${aggregateType}.updated.v2`,
+      schemaVersion: 2,
       aggregateType,
       aggregateId: entity.uuid,
       aggregateVersion: entity.version,

@@ -2,13 +2,10 @@ import { join } from 'node:path';
 
 import { DataSourceOptions } from 'typeorm';
 
-import { CarrierModel } from '../catalog/carrier.model';
-import { CarrierPickupPointModel } from '../catalog/carrier-pickup-point.model';
 import { DeliveryMethodModel } from '../catalog/delivery-method.model';
 import { PickupPointModel } from '../catalog/pickup-point.model';
-import { ShopCarrierModel } from '../catalog/shop-carrier.model';
+import { ShopPickupPointModel } from '../catalog/shop-pickup-point.model';
 import { ShopDeliveryOptionModel } from '../catalog/shop-delivery-option.model';
-import { ShopAddressProjectionModel } from '../integration/shop/shop-address-projection.model';
 import { ShopProjectionModel } from '../integration/shop/shop-projection.model';
 
 export class FulfillmentDatabaseOptions {
@@ -40,14 +37,11 @@ export class FulfillmentDatabaseOptions {
       schema,
       extra: { options: `-c search_path=${schema},public` },
       entities: [
-        CarrierModel,
-        CarrierPickupPointModel,
         DeliveryMethodModel,
         PickupPointModel,
-        ShopCarrierModel,
         ShopDeliveryOptionModel,
+        ShopPickupPointModel,
         ShopProjectionModel,
-        ShopAddressProjectionModel,
       ],
       migrations: [join(__dirname, 'migrations', '*.{ts,js}')],
       installExtensions: false,

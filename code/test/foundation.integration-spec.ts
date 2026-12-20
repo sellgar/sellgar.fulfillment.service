@@ -11,8 +11,6 @@ import { CursorPagination } from '@sellgar/pagination';
 import { DataSource, EntityManager } from 'typeorm';
 
 import { CatalogEventsRepository } from '../src/catalog/catalog-events.repository';
-import { CarrierService } from '../src/catalog/carrier.service';
-import { CarrierPickupPointService } from '../src/catalog/carrier-pickup-point.service';
 import { DeliveryMethodService } from '../src/catalog/delivery-method.service';
 import { PickupPointService } from '../src/catalog/pickup-point.service';
 import { ReceivingOptionsQuery } from '../src/catalog/receiving-options.query';
@@ -28,9 +26,7 @@ describe('Fulfillment foundation in isolated PostgreSQL', () => {
   const actorUuid = randomUUID();
   let admin: DataSource;
   let db: DataSource;
-  let carriers: CarrierService;
   let methods: DeliveryMethodService;
-  let carrierPoints: CarrierPickupPointService;
   let pickupPoints: PickupPointService;
   let settings: ShopSettingsService;
   let receiving: ReceivingOptionsQuery;
@@ -81,15 +77,8 @@ describe('Fulfillment foundation in isolated PostgreSQL', () => {
       new OutboxWriter({ producer: 'fulfillment_srv', eventClientToken: 'unused-in-repository-test' }),
     );
 
-    carriers = new CarrierService(
-      db,
-      commands,
-      events,
-      new CursorPagination('fulfillment-integration-test-secret-32-bytes'),
-    );
-    methods = new DeliveryMethodService(db, commands, events);
     const pagination = new CursorPagination('fulfillment-integration-test-secret-32-bytes');
-    carrierPoints = new CarrierPickupPointService(db, commands, events, pagination);
+    methods = new DeliveryMethodService(db, commands, events, pagination);
     pickupPoints = new PickupPointService(db, commands, events, pagination);
     settings = new ShopSettingsService(db, commands, events, pagination);
     receiving = new ReceivingOptionsQuery(db, pagination);
@@ -98,7 +87,7 @@ describe('Fulfillment foundation in isolated PostgreSQL', () => {
 
   beforeEach(async () => {
     await db.query(`TRUNCATE outbox_event, sync_issue, inbox_event, command_request,
-      pickup_point, carrier, delivery_method, shop_address_projection, shop_projection CASCADE`);
+      pickup_point, delivery_method, shop_projection CASCADE`);
     await db.query(`INSERT INTO delivery_method(code, name) VALUES
       ('pickup', 'Самовывоз'), ('shipping', 'Отправка в ПВЗ')`);
   });
@@ -112,40 +101,6 @@ describe('Fulfillment foundation in isolated PostgreSQL', () => {
       await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
       await admin.destroy();
     }
-  });
-
-  it('can migrate an empty schema down and up without synchronize', async () => {
-    await db.undoLastMigration();
-    await db.undoLastMigration();
-    await db.undoLastMigration();
-    expect(
-      await db.query(
-        "SELECT tablename FROM pg_tables WHERE schemaname=current_schema() AND tablename='carrier'",
-      ),
-    ).toEqual([]);
-    expect(await db.runMigrations()).toHaveLength(3);
-    expect(
-      (await db.query('SELECT code FROM delivery_method ORDER BY code')).map(
-        (row: { code: string }) => row.code,
-      ),
-    ).toEqual(['pickup', 'shipping']);
-  });
-
-  it('rejects ambiguous address identity without advancing the projection or inbox', async () => {
-    const snapshot = shop();
-    snapshot.addresses.push({ ...snapshot.addresses[0], address: 'Другой адрес с тем же UUID' });
-    await expect(projections.apply(event(snapshot))).rejects.toBeInstanceOf(BadRequestException);
-    expect(await db.query('SELECT uuid FROM shop_projection')).toHaveLength(0);
-    expect(await db.query('SELECT event_uuid FROM inbox_event')).toHaveLength(0);
-  });
-
-  it('rejects duplicate address UUIDs even when their spelling differs by case', async () => {
-    const snapshot = shop();
-    snapshot.addresses.push({ ...snapshot.addresses[0], uuid: snapshot.addresses[0].uuid.toUpperCase() });
-
-    await expect(projections.apply(event(snapshot))).rejects.toBeInstanceOf(BadRequestException);
-    expect(await db.query('SELECT uuid FROM shop_projection')).toHaveLength(0);
-    expect(await db.query('SELECT event_uuid FROM inbox_event')).toHaveLength(0);
   });
 
   it('accepts one canonical identity across event metadata and nested snapshots', async () => {
@@ -244,16 +199,17 @@ describe('Fulfillment foundation in isolated PostgreSQL', () => {
     const input = {
       commandId: randomUUID(),
       actorUuid,
-      code: 'carrier_a',
+      address: 'Адрес',
+      instructions: null,
       name: 'Перевозчик',
       enabled: true,
     };
-    const results = await Promise.all([carriers.create(input), carriers.create(input)]);
+    const results = await Promise.all([pickupPoints.create(input), pickupPoints.create(input)]);
 
     expect(results[0].uuid).toBe(results[1].uuid);
-    expect((await db.query('SELECT * FROM carrier')).length).toBe(1);
+    expect((await db.query('SELECT * FROM pickup_point')).length).toBe(1);
     expect((await db.query('SELECT * FROM outbox_event')).length).toBe(1);
-    await expect(carriers.create({ ...input, name: 'Другой' })).rejects.toBeInstanceOf(ConflictException);
+    await expect(pickupPoints.create({ ...input, name: 'Другой' })).rejects.toBeInstanceOf(ConflictException);
   });
 
   it('recognizes the same command after JSON property reordering, including nested objects', async () => {
@@ -268,24 +224,27 @@ describe('Fulfillment foundation in isolated PostgreSQL', () => {
   });
 
   it('keeps catalog, receipt and outbox versions exact above the JavaScript safe integer range', async () => {
-    const carrier = await carriers.create({
+    const point = await pickupPoints.create({
       commandId: randomUUID(),
       actorUuid,
-      code: 'post',
+      address: 'Адрес',
+      instructions: null,
       name: 'Почта',
       enabled: true,
     });
-    await db.query('UPDATE carrier SET version=$1 WHERE uuid=$2', ['9007199254740993', carrier.uuid]);
+    await db.query('UPDATE pickup_point SET version=$1 WHERE uuid=$2', ['9007199254740993', point.uuid]);
     const input = {
       commandId: randomUUID(),
       actorUuid,
-      uuid: carrier.uuid,
+      uuid: point.uuid,
       expectedVersion: '9007199254740993',
       name: 'Новое имя',
+      address: 'Новый адрес',
+      instructions: null,
       enabled: false,
     };
-    expect((await carriers.update(input)).version).toBe('9007199254740994');
-    expect((await carriers.update(input)).version).toBe('9007199254740994');
+    expect((await pickupPoints.update(input)).version).toBe('9007199254740994');
+    expect((await pickupPoints.update(input)).version).toBe('9007199254740994');
     const [event] = await db.query(
       'SELECT aggregate_version, payload FROM outbox_event WHERE aggregate_version > $1',
       ['9007199254740992'],
@@ -295,22 +254,30 @@ describe('Fulfillment foundation in isolated PostgreSQL', () => {
   });
 
   it('allows only one concurrent update of the same version', async () => {
-    const carrier = await carriers.create({
+    const point = await pickupPoints.create({
       commandId: randomUUID(),
       actorUuid,
-      code: 'carrier_a',
+      address: 'Адрес',
+      instructions: null,
       name: 'Перевозчик',
       enabled: true,
     });
-    const request = { uuid: carrier.uuid, actorUuid, expectedVersion: '1', enabled: false };
+    const request = {
+      uuid: point.uuid,
+      actorUuid,
+      expectedVersion: '1',
+      enabled: false,
+      address: 'Адрес',
+      instructions: null,
+    };
     const results = await Promise.allSettled([
-      carriers.update({ ...request, commandId: randomUUID(), name: 'Первое изменение' }),
-      carriers.update({ ...request, commandId: randomUUID(), name: 'Второе изменение' }),
+      pickupPoints.update({ ...request, commandId: randomUUID(), name: 'Первое изменение' }),
+      pickupPoints.update({ ...request, commandId: randomUUID(), name: 'Второе изменение' }),
     ]);
 
     expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
     expect(results.filter((result) => result.status === 'rejected')).toHaveLength(1);
-    expect((await db.query('SELECT version FROM carrier WHERE uuid=$1', [carrier.uuid]))[0].version).toBe(
+    expect((await db.query('SELECT version FROM pickup_point WHERE uuid=$1', [point.uuid]))[0].version).toBe(
       '2',
     );
   });
@@ -348,13 +315,20 @@ describe('Fulfillment foundation in isolated PostgreSQL', () => {
     expect((await db.query('SELECT * FROM outbox_event')).length).toBe(0);
   });
 
-  it('paginates carriers without duplicates', async () => {
-    for (const code of ['carrier_a', 'carrier_b', 'carrier_c']) {
-      await carriers.create({ commandId: randomUUID(), actorUuid, code, name: code, enabled: true });
+  it('paginates pickup points without duplicates', async () => {
+    for (const name of ['A', 'B', 'C']) {
+      await pickupPoints.create({
+        commandId: randomUUID(),
+        actorUuid,
+        address: name,
+        name,
+        enabled: true,
+        instructions: null,
+      });
     }
 
-    const first = await carriers.list({ limit: 2 });
-    const second = await carriers.list({ limit: 2, nextToken: first.meta.nextToken! });
+    const first = await pickupPoints.list({ limit: 2 });
+    const second = await pickupPoints.list({ limit: 2, nextToken: first.meta.nextToken! });
 
     expect(first.items).toHaveLength(2);
     expect(second.items).toHaveLength(1);
@@ -388,36 +362,6 @@ describe('Fulfillment foundation in isolated PostgreSQL', () => {
     expect((await db.query("SELECT * FROM inbox_event WHERE status='parked'")).length).toBe(0);
   });
 
-  it('retains a removed address as unavailable without breaking existing point relations', async () => {
-    const snapshot = shop();
-    await projections.synchronize(snapshot);
-    await db.query(
-      `INSERT INTO pickup_point(uuid,shop_uuid,address_uuid,name)
-      VALUES ($1,$2,$3,'Пункт магазина')`,
-      [randomUUID(), snapshot.uuid, snapshot.addresses[0].uuid],
-    );
-
-    await projections.synchronize({ ...snapshot, version: 2, addresses: [] });
-
-    expect((await db.query('SELECT present FROM shop_address_projection'))[0].present).toBe(false);
-    expect((await db.query('SELECT * FROM pickup_point')).length).toBe(1);
-  });
-
-  it('rejects a point linked to an address of another shop at the database boundary', async () => {
-    const first = shop();
-    const second = shop();
-    await projections.synchronize(first);
-    await projections.synchronize(second);
-
-    await expect(
-      db.query(
-        `INSERT INTO pickup_point(uuid,shop_uuid,address_uuid,name)
-      VALUES ($1,$2,$3,'Чужой адрес')`,
-        [randomUUID(), first.uuid, second.addresses[0].uuid],
-      ),
-    ).rejects.toMatchObject({ driverError: { code: '23503' } });
-  });
-
   it('stores only the declared shop projection fields in the inbox', async () => {
     await projections.apply(event(shop()));
 
@@ -427,320 +371,227 @@ describe('Fulfillment foundation in isolated PostgreSQL', () => {
   });
 
   it('distinguishes a missing shop projection from an empty receiving configuration', async () => {
-    await expect(receiving.options(randomUUID())).rejects.toMatchObject({ status: 503 });
+    await expect(receiving.options({ shopUuid: randomUUID(), limit: 50 })).rejects.toMatchObject({
+      status: 503,
+    });
 
     const snapshot = shop();
     await projections.synchronize(snapshot);
 
-    expect(await receiving.options(snapshot.uuid)).toEqual([]);
+    expect((await receiving.options({ shopUuid: snapshot.uuid, limit: 50 })).items).toEqual([]);
   });
 
-  it('keeps receiving settings independent for different shops', async () => {
-    const first = shop();
-    const second = shop();
-    await projections.synchronize(first);
-    await projections.synchronize(second);
-
-    for (const snapshot of [first, second]) {
-      await pickupPoints.create({
-        commandId: randomUUID(),
-        actorUuid,
-        shopUuid: snapshot.uuid,
-        addressUuid: snapshot.addresses[0].uuid,
-        name: 'Самовывоз',
-        enabled: true,
-        instructions: null,
-      });
-    }
-
-    const option = await settings.setOption({
+  it('creates methods freely and exposes their shared name without per-shop copies', async () => {
+    const snapshot = shop();
+    await projections.synchronize(snapshot);
+    const method = await methods.create({
       commandId: randomUUID(),
       actorUuid,
-      shopUuid: first.uuid,
-      methodCode: 'pickup',
-      expectedVersion: '0',
-      name: 'Получить в магазине',
+      name: 'Получить у стойки',
       enabled: true,
-      sortOrder: 0,
     });
-
-    expect((await receiving.options(first.uuid)).map((item) => item.uuid)).toEqual([option.uuid]);
-    expect(await receiving.options(second.uuid)).toEqual([]);
-
-    await settings.setOption({
-      commandId: randomUUID(),
-      actorUuid,
-      shopUuid: first.uuid,
-      methodCode: 'pickup',
-      expectedVersion: '1',
-      name: 'Получить в магазине',
-      enabled: false,
-      sortOrder: 0,
-    });
-
-    expect(await receiving.options(first.uuid)).toEqual([]);
-    expect((await settings.options({ shopUuid: first.uuid, limit: 50 }))[0].enabled).toBe(false);
-  });
-
-  it('allows several pickup points and excludes removed source addresses from customer choices', async () => {
-    const snapshot = shop();
-    snapshot.addresses.push({ ...snapshot.addresses[0], uuid: randomUUID(), address: 'Второй адрес' });
-    await projections.synchronize(snapshot);
     await settings.setOption({
       commandId: randomUUID(),
       actorUuid,
       shopUuid: snapshot.uuid,
-      methodCode: 'pickup',
+      methodCode: method.code,
       expectedVersion: '0',
-      name: 'Самовывоз',
-      enabled: true,
-      sortOrder: 0,
-    });
-
-    const points = [];
-    for (const address of snapshot.addresses) {
-      points.push(
-        await pickupPoints.create({
-          commandId: randomUUID(),
-          actorUuid,
-          shopUuid: snapshot.uuid,
-          addressUuid: address.uuid,
-          name: address.address,
-          enabled: true,
-          instructions: null,
-        }),
-      );
-    }
-
-    expect((await receiving.pickupPoints({ shopUuid: snapshot.uuid, limit: 50 })).items).toHaveLength(2);
-
-    await projections.synchronize({ ...snapshot, version: 2, addresses: snapshot.addresses.slice(1) });
-
-    expect((await receiving.pickupPoints({ shopUuid: snapshot.uuid, limit: 50 })).items).toHaveLength(1);
-    expect((await pickupPoints.list({ shopUuid: snapshot.uuid, limit: 50 })).items).toHaveLength(2);
-
-    await pickupPoints.update({
-      commandId: randomUUID(),
-      actorUuid,
-      uuid: points[0].uuid,
-      shopUuid: snapshot.uuid,
-      addressUuid: snapshot.addresses[0].uuid,
-      expectedVersion: '1',
-      name: 'Закрытый пункт',
-      enabled: false,
-      instructions: null,
-    });
-  });
-
-  it('rejects a pickup point using another shop address before mutation', async () => {
-    const first = shop();
-    const second = shop();
-    await projections.synchronize(first);
-    await projections.synchronize(second);
-
-    await expect(
-      pickupPoints.create({
-        commandId: randomUUID(),
-        actorUuid,
-        shopUuid: first.uuid,
-        addressUuid: second.addresses[0].uuid,
-        name: 'Пункт',
-        enabled: true,
-        instructions: null,
-      }),
-    ).rejects.toBeInstanceOf(ConflictException);
-
-    expect((await db.query('SELECT * FROM pickup_point')).length).toBe(0);
-  });
-
-  it('offers shipping only when the shop has an enabled carrier with an enabled pickup point', async () => {
-    const snapshot = shop();
-    await projections.synchronize(snapshot);
-    await settings.setOption({
-      commandId: randomUUID(),
-      actorUuid,
-      shopUuid: snapshot.uuid,
-      methodCode: 'shipping',
-      expectedVersion: '0',
-      name: 'Отправка',
-      enabled: true,
-      sortOrder: 0,
-    });
-
-    const carrier = await carriers.create({
-      commandId: randomUUID(),
-      actorUuid,
-      code: 'carrier_a',
-      name: 'Перевозчик',
       enabled: true,
     });
-    await settings.setCarrier({
-      commandId: randomUUID(),
-      actorUuid,
-      shopUuid: snapshot.uuid,
-      carrierUuid: carrier.uuid,
-      enabled: true,
-      expectedVersion: '0',
-    });
-
-    expect(await receiving.options(snapshot.uuid)).toEqual([]);
-
-    await carrierPoints.create({
-      commandId: randomUUID(),
-      actorUuid,
-      carrierUuid: carrier.uuid,
-      code: 'POINT-1',
-      name: 'ПВЗ',
-      address: 'Адрес ПВЗ',
-      enabled: true,
-      instructions: null,
-    });
-
-    expect((await receiving.options(snapshot.uuid)).map((item) => item.methodCode)).toEqual(['shipping']);
-
-    await settings.setCarrier({
-      commandId: randomUUID(),
-      actorUuid,
-      shopUuid: snapshot.uuid,
-      carrierUuid: carrier.uuid,
-      enabled: false,
-      expectedVersion: '1',
-    });
-
-    expect(await receiving.options(snapshot.uuid)).toEqual([]);
-    expect((await carrierPoints.list({ carrierUuid: carrier.uuid, limit: 50 })).items).toHaveLength(1);
-  });
-
-  it('handles competing first-time shop configurations without duplicate rows', async () => {
-    const snapshot = shop();
-    await projections.synchronize(snapshot);
-    const input = {
-      actorUuid,
-      shopUuid: snapshot.uuid,
-      methodCode: 'pickup' as const,
-      expectedVersion: '0',
-      name: 'Самовывоз',
-      enabled: true,
-      sortOrder: 0,
-    };
-
-    const results = await Promise.allSettled([
-      settings.setOption({ ...input, commandId: randomUUID() }),
-      settings.setOption({ ...input, commandId: randomUUID() }),
+    expect((await receiving.options({ shopUuid: snapshot.uuid, limit: 50 })).items).toMatchObject([
+      { name: method.name, methodCode: method.code },
     ]);
-
-    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
-    expect(await settings.options({ shopUuid: snapshot.uuid, limit: 50 })).toHaveLength(1);
-  });
-
-  it('scopes native pickup point codes to the carrier', async () => {
-    const first = await carriers.create({
+    await methods.update({
       commandId: randomUUID(),
       actorUuid,
-      code: 'carrier_a',
-      name: 'Первый',
+      code: method.code,
+      expectedVersion: '1',
+      name: 'Новое название',
       enabled: true,
     });
-    const second = await carriers.create({
-      commandId: randomUUID(),
-      actorUuid,
-      code: 'carrier_b',
-      name: 'Второй',
-      enabled: true,
-    });
-    const input = {
-      actorUuid,
-      code: 'POINT-1',
-      name: 'ПВЗ',
-      address: 'Адрес',
-      enabled: true,
-      instructions: null,
-    };
-
-    await carrierPoints.create({ ...input, commandId: randomUUID(), carrierUuid: first.uuid });
-    await carrierPoints.create({ ...input, commandId: randomUUID(), carrierUuid: second.uuid });
-    await expect(
-      carrierPoints.create({ ...input, commandId: randomUUID(), carrierUuid: first.uuid }),
-    ).rejects.toBeInstanceOf(ConflictException);
+    expect((await receiving.options({ shopUuid: snapshot.uuid, limit: 50 })).items[0].name).toBe(
+      'Новое название',
+    );
   });
-  it('reads every carrier with a nullable setting scoped to the shop, including disabled carriers', async () => {
+
+  it('connects one independent point to two shops and disables only one relation', async () => {
     const first = shop(),
       second = shop();
     await projections.synchronize(first);
     await projections.synchronize(second);
-    const carrier = await carriers.create({
+    const point = await pickupPoints.create({
       commandId: randomUUID(),
       actorUuid,
-      code: `c_${randomUUID().replace(/-/g, '')}`,
-      name: 'Disabled carrier',
-      enabled: false,
+      name: 'Общий ПВЗ',
+      address: 'Собственный адрес',
+      enabled: true,
+      instructions: null,
     });
-    const setting = await settings.setCarrier({
+    for (const snapshot of [first, second]) {
+      await settings.setPickupPoint({
+        commandId: randomUUID(),
+        actorUuid,
+        shopUuid: snapshot.uuid,
+        pickupPointUuid: point.uuid,
+        expectedVersion: '0',
+        enabled: true,
+      });
+      await settings.setOption({
+        commandId: randomUUID(),
+        actorUuid,
+        shopUuid: snapshot.uuid,
+        methodCode: 'shipping',
+        expectedVersion: '0',
+        enabled: true,
+      });
+    }
+    expect((await receiving.pickupPoints({ shopUuid: first.uuid, limit: 50 })).items[0]).toMatchObject({
+      uuid: point.uuid,
+      address: 'Собственный адрес',
+    });
+    const command = {
       commandId: randomUUID(),
       actorUuid,
       shopUuid: first.uuid,
-      carrierUuid: carrier.uuid,
+      pickupPointUuid: point.uuid,
+      expectedVersion: '1',
+      enabled: false,
+    };
+    await settings.setPickupPoint(command);
+    await settings.setPickupPoint(command);
+    expect((await receiving.pickupPoints({ shopUuid: first.uuid, limit: 50 })).items).toEqual([]);
+    expect((await receiving.pickupPoints({ shopUuid: second.uuid, limit: 50 })).items).toHaveLength(1);
+    expect((await receiving.options({ shopUuid: first.uuid, limit: 50 })).items).toHaveLength(1);
+    await projections.synchronize({ ...second, version: 2, addresses: [] });
+    expect((await receiving.pickupPoints({ shopUuid: second.uuid, limit: 50 })).items[0].address).toBe(
+      'Собственный адрес',
+    );
+  });
+
+  it('keeps global disabled state separate from shop configuration and checks cursor scope', async () => {
+    const first = shop(),
+      second = shop();
+    await projections.synchronize(first);
+    await projections.synchronize(second);
+    const points = [];
+    for (const name of ['A', 'B', 'C'])
+      points.push(
+        await pickupPoints.create({
+          commandId: randomUUID(),
+          actorUuid,
+          name,
+          address: name,
+          enabled: false,
+          instructions: null,
+        }),
+      );
+    const point = points[0];
+    await settings.setPickupPoint({
+      commandId: randomUUID(),
+      actorUuid,
+      shopUuid: first.uuid,
+      pickupPointUuid: point.uuid,
       expectedVersion: '0',
       enabled: true,
     });
-    expect(await settings.carrierSetting({ shopUuid: first.uuid, carrierUuid: carrier.uuid })).toMatchObject({
-      carrier: { uuid: carrier.uuid, enabled: false },
-      setting: { uuid: setting.uuid, version: '1' },
-    });
-    expect(await settings.carrierSetting({ shopUuid: second.uuid, carrierUuid: carrier.uuid })).toMatchObject(
-      { carrier: { uuid: carrier.uuid }, setting: null },
-    );
-    const seen = new Set<string>();
-    let nextToken: string | undefined;
-    let found = false;
-    do {
-      const page = await settings.carrierSettings({ shopUuid: first.uuid, limit: 2, nextToken });
-      for (const item of page.items) {
-        expect(seen.has(item.carrier.uuid)).toBe(false);
-        seen.add(item.carrier.uuid);
-        if (item.carrier.uuid === carrier.uuid) {
-          found = true;
-          expect(item.setting?.uuid).toBe(setting.uuid);
-        }
-      }
-      if (page.meta.nextToken) {
-        await expect(
-          settings.carrierSettings({ shopUuid: second.uuid, limit: 2, nextToken: page.meta.nextToken }),
-        ).rejects.toBeInstanceOf(BadRequestException);
-      }
-      nextToken = page.meta.nextToken ?? undefined;
-    } while (nextToken);
-    expect(found).toBe(true);
-  });
-
-  it('requires the shop projection for carrier-setting reads and rejects an unknown carrier', async () => {
-    const snapshot = shop();
-    await expect(settings.carrierSettings({ shopUuid: snapshot.uuid, limit: 10 })).rejects.toMatchObject({
-      status: 503,
-    });
-    await projections.synchronize(snapshot);
+    expect((await settings.pickupPointSetting(first.uuid, point.uuid)).setting?.enabled).toBe(true);
+    expect((await settings.pickupPointSetting(second.uuid, point.uuid)).setting).toBeNull();
+    expect((await receiving.pickupPoints({ shopUuid: first.uuid, limit: 50 })).items).toHaveLength(0);
+    const page = await settings.pickupPointSettings({ shopUuid: first.uuid, limit: 2 });
+    expect(page.items).toHaveLength(2);
     await expect(
-      settings.carrierSetting({ shopUuid: snapshot.uuid, carrierUuid: randomUUID() }),
-    ).rejects.toMatchObject({ status: 404 });
+      settings.pickupPointSettings({ shopUuid: second.uuid, limit: 2, nextToken: page.meta.nextToken! }),
+    ).rejects.toBeInstanceOf(BadRequestException);
   });
 
-  it('retains the linked address in pickup-point list and detail after its removal in Shop', async () => {
+  it('allows only one concurrent first connection and enforces foreign keys', async () => {
     const snapshot = shop();
     await projections.synchronize(snapshot);
     const point = await pickupPoints.create({
       commandId: randomUUID(),
       actorUuid,
-      shopUuid: snapshot.uuid,
-      addressUuid: snapshot.addresses[0].uuid,
-      name: 'Point',
+      name: 'Пункт',
+      address: 'Адрес',
       enabled: true,
       instructions: null,
     });
-    await projections.synchronize({ ...snapshot, version: 2, addresses: [] });
-    const details = await pickupPoints.get(point.uuid, snapshot.uuid);
-    expect(details.address).toMatchObject({ uuid: point.addressUuid, present: false, sourceVersion: '1' });
-    const page = await pickupPoints.list({ shopUuid: snapshot.uuid, limit: 10 });
-    expect(page.items[0].address).toMatchObject({ uuid: point.addressUuid, present: false });
-    await expect(pickupPoints.get(point.uuid, randomUUID())).rejects.toMatchObject({ status: 404 });
+    const input = {
+      actorUuid,
+      shopUuid: snapshot.uuid,
+      pickupPointUuid: point.uuid,
+      expectedVersion: '0',
+      enabled: true,
+    };
+    const results = await Promise.allSettled([
+      settings.setPickupPoint({ ...input, commandId: randomUUID() }),
+      settings.setPickupPoint({ ...input, commandId: randomUUID() }),
+    ]);
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+    expect(
+      (await settings.pickupPointSettings({ shopUuid: snapshot.uuid, limit: 50 })).items[0].setting?.enabled,
+    ).toBe(true);
+    await expect(
+      settings.setPickupPoint({ ...input, commandId: randomUUID(), pickupPointUuid: randomUUID() }),
+    ).rejects.toMatchObject({ status: 404 });
+    await expect(
+      db.query('INSERT INTO shop_pickup_point(uuid, shop_uuid, pickup_point_uuid) VALUES ($1,$2,$3)', [
+        randomUUID(),
+        snapshot.uuid,
+        randomUUID(),
+      ]),
+    ).rejects.toMatchObject({ driverError: { code: '23503' } });
+  });
+
+  it('stores only minimal shop facts and has no carrier or address-projection tables', async () => {
+    await projections.apply(event(shop()));
+    const [stored] = await db.query('SELECT payload FROM inbox_event');
+    expect(stored.payload).not.toHaveProperty('addresses');
+    expect(stored.payload).not.toHaveProperty('legalDetails');
+    expect(
+      await db.query(
+        "SELECT tablename FROM pg_tables WHERE schemaname=current_schema() AND tablename IN ('carrier','carrier_pickup_point','shop_carrier','shop_address_projection')",
+      ),
+    ).toEqual([]);
+  });
+  it('summarizes connections in one bounded request and distinguishes a missing projection', async () => {
+    const snapshot = shop(),
+      missing = randomUUID();
+    await projections.synchronize(snapshot);
+    const point = await pickupPoints.create({
+      commandId: randomUUID(),
+      actorUuid,
+      name: 'Общий ПВЗ',
+      address: 'Адрес',
+      enabled: false,
+      instructions: null,
+    });
+    await settings.setPickupPoint({
+      commandId: randomUUID(),
+      actorUuid,
+      shopUuid: snapshot.uuid,
+      pickupPointUuid: point.uuid,
+      expectedVersion: '0',
+      enabled: true,
+    });
+    await settings.setOption({
+      commandId: randomUUID(),
+      actorUuid,
+      shopUuid: snapshot.uuid,
+      methodCode: 'pickup',
+      expectedVersion: '0',
+      enabled: true,
+    });
+    expect(await settings.summaries([snapshot.uuid, missing])).toEqual([
+      {
+        shopUuid: snapshot.uuid,
+        ready: true,
+        methodCount: 1,
+        methodNames: ['Самовывоз'],
+        pointCount: 1,
+        pointNames: ['Общий ПВЗ'],
+      },
+      { shopUuid: missing, ready: false, methodCount: 0, methodNames: [], pointCount: 0, pointNames: [] },
+    ]);
+    expect((await receiving.pickupPoints({ shopUuid: snapshot.uuid, limit: 50 })).items).toHaveLength(0);
   });
 });

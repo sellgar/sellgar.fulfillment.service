@@ -10,11 +10,11 @@ import {
 } from 'typeorm';
 
 import { ShopProjectionModel } from '../integration/shop/shop-projection.model';
-import { CarrierModel } from './carrier.model';
+import { PickupPointModel } from './pickup-point.model';
 
-@Entity('shop_carrier')
-@Unique('shop_carrier_shop_carrier_uq', ['shopUuid', 'carrierUuid'])
-export class ShopCarrierModel {
+@Entity('shop_pickup_point')
+@Unique('shop_pickup_point_shop_pickup_point_uq', ['shopUuid', 'pickupPointUuid'])
+export class ShopPickupPointModel {
   @PrimaryColumn('uuid')
   uuid: string;
 
@@ -25,12 +25,12 @@ export class ShopCarrierModel {
   @JoinColumn({ name: 'shop_uuid' })
   shop: ShopProjectionModel;
 
-  @Column({ name: 'carrier_uuid', type: 'uuid' })
-  carrierUuid: string;
+  @Column({ name: 'pickup_point_uuid', type: 'uuid' })
+  pickupPointUuid: string;
 
-  @ManyToOne(() => CarrierModel, { onDelete: 'RESTRICT' })
-  @JoinColumn({ name: 'carrier_uuid' })
-  carrier: CarrierModel;
+  @ManyToOne(() => PickupPointModel, { onDelete: 'RESTRICT' })
+  @JoinColumn({ name: 'pickup_point_uuid' })
+  point: PickupPointModel;
 
   @Column({ type: 'boolean' })
   enabled: boolean;

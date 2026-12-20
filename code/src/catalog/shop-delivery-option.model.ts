@@ -26,20 +26,14 @@ export class ShopDeliveryOptionModel {
   shop: ShopProjectionModel;
 
   @Column({ name: 'method_code', type: 'text' })
-  methodCode: 'pickup' | 'shipping';
+  methodCode: string;
 
   @ManyToOne(() => DeliveryMethodModel, { onDelete: 'RESTRICT' })
   @JoinColumn({ name: 'method_code', referencedColumnName: 'code' })
   method: DeliveryMethodModel;
 
-  @Column({ type: 'text' })
-  name: string;
-
   @Column({ type: 'boolean' })
   enabled: boolean;
-
-  @Column({ name: 'sort_order', type: 'integer' })
-  sortOrder: number;
 
   @Column({ type: 'bigint' })
   version: string;

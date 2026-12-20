@@ -103,23 +103,6 @@ export class ShopProjectionRepository {
         source_version=EXCLUDED.source_version, synced_at=now()`,
       [shop.uuid, shop.name, shop.version],
     );
-
-    await manager.query('UPDATE shop_address_projection SET present=false WHERE shop_uuid=$1', [shop.uuid]);
-
-    for (const address of shop.addresses) {
-      const rows = await manager.query(
-        `INSERT INTO shop_address_projection(uuid, shop_uuid, type, address, comment, present, source_version)
-        VALUES ($1,$2,$3,$4,$5,true,$6)
-        ON CONFLICT(uuid) DO UPDATE SET type=EXCLUDED.type, address=EXCLUDED.address,
-          comment=EXCLUDED.comment, present=true, source_version=EXCLUDED.source_version
-        WHERE shop_address_projection.shop_uuid=EXCLUDED.shop_uuid RETURNING uuid`,
-        [address.uuid, shop.uuid, address.type, address.address, address.comment ?? null, shop.version],
-      );
-
-      if (rows.length !== 1) {
-        throw new ConflictException('Shop address belongs to another shop');
-      }
-    }
   }
 
   private async covered(manager: EntityManager, uuid: string, version: string): Promise<void> {
